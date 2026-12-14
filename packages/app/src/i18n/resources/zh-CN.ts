@@ -721,8 +721,10 @@ export const zhCN: TranslationResources = {
         failed: "上传失败",
         failedSummary: "{{total}} 项中有 {{failed}} 项未能上传",
         updateHost: "请更新主机以上传文件",
-        alreadyUploading: "请等待当前上传完成",
         readFailed: "无法读取拖入的文件",
+        preparing: "正在准备上传…",
+        failedCount: "{{failed}} 项失败",
+        moreFailures: "另有 {{more}} 项",
         conflict: {
           title: "替换已有项目？",
           messageOne: "目标文件夹中已存在名为“{{name}}”的文件或文件夹。要替换它吗？",

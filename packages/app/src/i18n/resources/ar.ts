@@ -729,8 +729,10 @@ export const ar: TranslationResources = {
         failed: "فشل الرفع",
         failedSummary: "تعذّر رفع {{failed}} من {{total}} عنصر",
         updateHost: "حدّث المضيف لرفع الملفات",
-        alreadyUploading: "انتظر حتى ينتهي الرفع الحالي",
         readFailed: "تعذّرت قراءة الملفات المُفلتة",
+        preparing: "جارٍ تجهيز الرفع…",
+        failedCount: "فشل {{failed}}",
+        moreFailures: "و{{more}} أخرى",
         conflict: {
           title: "استبدال العناصر الموجودة؟",
           messageOne: 'يوجد ملف أو مجلد باسم "{{name}}" في مجلد الوجهة. هل تريد استبداله؟',

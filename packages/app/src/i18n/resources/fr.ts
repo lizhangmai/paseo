@@ -727,8 +727,10 @@ export const fr: TranslationResources = {
         failed: "Échec de l’envoi",
         failedSummary: "{{failed}} élément(s) sur {{total}} n’ont pas pu être envoyés",
         updateHost: "Mettez à jour l’hôte pour envoyer des fichiers",
-        alreadyUploading: "Attendez la fin de l’envoi en cours",
         readFailed: "Impossible de lire les fichiers déposés",
+        preparing: "Préparation de l’envoi…",
+        failedCount: "{{failed}} en échec",
+        moreFailures: "et {{more}} de plus",
         conflict: {
           title: "Remplacer les éléments existants ?",
           messageOne:

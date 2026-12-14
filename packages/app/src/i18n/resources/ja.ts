@@ -727,8 +727,10 @@ export const ja: TranslationResources = {
         failed: "アップロードに失敗しました",
         failedSummary: "{{total}} 件中 {{failed}} 件をアップロードできませんでした",
         updateHost: "ファイルをアップロードするにはホストを更新してください",
-        alreadyUploading: "現在のアップロードが終わるまでお待ちください",
         readFailed: "ドロップされたファイルを読み取れませんでした",
+        preparing: "アップロードを準備中…",
+        failedCount: "{{failed}} 件失敗",
+        moreFailures: "ほか {{more}} 件",
         conflict: {
           title: "既存の項目を置き換えますか？",
           messageOne:

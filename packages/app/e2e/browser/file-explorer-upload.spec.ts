@@ -128,6 +128,33 @@ test("asks before replacing an existing file and keeps it when skipped", async (
   await expect.poll(() => readWorkspaceFile("README.md")).toBe("replaced\n");
 });
 
+test("queues a drop made while another uploads and replaces its file after it lands", async ({
+  page,
+}) => {
+  await gotoWorkspace(page, workspace.workspaceId);
+  await openFileExplorer(page);
+  const asked = new Promise<string>((resolve) => {
+    page.once("dialog", (dialog) => {
+      resolve(dialog.message());
+      void dialog.accept();
+    });
+  });
+
+  await dropFiles(page, page.getByTestId("files-empty-area"), [
+    { name: "notes.txt", content: "first\n" },
+    { name: "other.txt", content: "other\n" },
+  ]);
+  await dropFiles(page, page.getByTestId("files-empty-area"), [
+    { name: "notes.txt", content: "second\n" },
+  ]);
+
+  expect(await asked).toContain('A file or folder named "notes.txt" already exists');
+  await expect.poll(() => readWorkspaceFile("notes.txt")).toBe("second\n");
+  await expect.poll(() => readWorkspaceFile("other.txt")).toBe("other\n");
+  await expect(page.getByTestId("files-upload-status")).toBeHidden();
+  await expect(page.getByTestId("files-upload-failed")).toBeHidden();
+});
+
 test("shows what failed to upload until it is dismissed", async ({ page }) => {
   await gotoWorkspace(page, workspace.workspaceId);
   await openFileExplorer(page);

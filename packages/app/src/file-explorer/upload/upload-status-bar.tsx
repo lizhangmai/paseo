@@ -7,7 +7,7 @@ import X from "lucide-react-native/icons/x";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
 import type { Theme } from "@/styles/theme";
-import type { UploadFailure, UploadProgress } from "./run";
+import type { UploadFailure, UploadProgress } from "./queue";
 import { useExplorerUploadStore } from "./store";
 
 const ThemedSpinner = withUnistyles(LoadingSpinner);
@@ -16,9 +16,12 @@ const ThemedAlert = withUnistyles(TriangleAlert);
 const mutedColor = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 const destructiveColor = (theme: Theme) => ({ color: theme.colors.destructive });
 
+/** Failures listed once uploads settle; the rest are counted. */
+const LISTED_FAILURES = 3;
+
 /**
  * The Files pane's upload line: progress with a cancel while files stream, then what failed
- * until the user dismisses it. A clean upload leaves no line; the new entries show in the tree.
+ * until the user dismisses it. Clean uploads leave no line; the new entries show in the tree.
  */
 export function UploadStatusBar({ stateKey }: { stateKey: string }) {
   const upload = useExplorerUploadStore((state) => state.uploads[stateKey]);
@@ -27,14 +30,28 @@ export function UploadStatusBar({ stateKey }: { stateKey: string }) {
 
   if (!upload) return null;
   if (upload.status === "uploading") {
-    return <UploadingLine progress={upload.progress} onCancel={upload.cancel} />;
+    return (
+      <UploadingLine
+        progress={upload.progress}
+        failedCount={upload.failures.length}
+        onCancel={upload.cancel}
+      />
+    );
   }
   return (
     <FailedLine failures={upload.failures} totalItems={upload.totalItems} onDismiss={dismiss} />
   );
 }
 
-function UploadingLine({ progress, onCancel }: { progress: UploadProgress; onCancel: () => void }) {
+function UploadingLine({
+  progress,
+  failedCount,
+  onCancel,
+}: {
+  progress: UploadProgress;
+  failedCount: number;
+  onCancel: () => void;
+}) {
   const { t } = useTranslation();
   const fraction = progress.totalBytes > 0 ? progress.sentBytes / progress.totalBytes : 0;
   const percent = Math.round(fraction * 100);
@@ -42,18 +59,28 @@ function UploadingLine({ progress, onCancel }: { progress: UploadProgress; onCan
     () => [styles.progressFill, { width: `${percent}%` as const }],
     [percent],
   );
+  // Nothing is counted until the first drop is read and its conflicts answered.
+  const isPreparing = progress.totalItems === 0;
+  const label = isPreparing
+    ? t("workspace.fileExplorer.upload.preparing")
+    : t("workspace.fileExplorer.upload.progress", {
+        completed: progress.completedItems,
+        total: progress.totalItems,
+        percent,
+      });
 
   return (
     <View style={styles.container} testID="files-upload-status">
       <View style={styles.line}>
         <ThemedSpinner size={14} uniProps={mutedColor} />
         <Text style={styles.label} numberOfLines={1}>
-          {t("workspace.fileExplorer.upload.progress", {
-            completed: progress.completedItems,
-            total: progress.totalItems,
-            percent,
-          })}
+          {label}
         </Text>
+        {failedCount > 0 ? (
+          <Text style={styles.failedCount} numberOfLines={1} testID="files-upload-failed-count">
+            {t("workspace.fileExplorer.upload.failedCount", { failed: failedCount })}
+          </Text>
+        ) : null}
         <ToolbarButton
           label={t("workspace.fileExplorer.upload.cancel")}
           hitSlop={8}
@@ -80,8 +107,8 @@ function FailedLine({
   onDismiss: () => void;
 }) {
   const { t } = useTranslation();
-  const first = failures[0];
-  const reason = first.error ?? t("workspace.fileExplorer.upload.failed");
+  const listed = failures.slice(0, LISTED_FAILURES);
+  const unlisted = failures.length - listed.length;
 
   return (
     <View style={styles.container} testID="files-upload-failed">
@@ -94,9 +121,16 @@ function FailedLine({
               total: totalItems,
             })}
           </Text>
-          <Text style={styles.detail} numberOfLines={2}>
-            {`${first.destination}: ${reason}`}
-          </Text>
+          {listed.map((failure) => (
+            <Text key={failure.destination} style={styles.detail} numberOfLines={2}>
+              {`${failure.destination}: ${failure.error ?? t("workspace.fileExplorer.upload.failed")}`}
+            </Text>
+          ))}
+          {unlisted > 0 ? (
+            <Text style={styles.detail} numberOfLines={1}>
+              {t("workspace.fileExplorer.upload.moreFailures", { more: unlisted })}
+            </Text>
+          ) : null}
         </View>
         <ToolbarButton
           label={t("workspace.fileExplorer.upload.dismiss")}
@@ -133,6 +167,11 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 1,
     flexGrow: 1,
     color: theme.colors.foreground,
+    fontSize: theme.fontSize.sm,
+  },
+  failedCount: {
+    flexShrink: 0,
+    color: theme.colors.destructive,
     fontSize: theme.fontSize.sm,
   },
   detail: {

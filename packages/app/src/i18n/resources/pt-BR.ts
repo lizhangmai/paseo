@@ -726,8 +726,10 @@ export const ptBR: TranslationResources = {
         failed: "Falha no envio",
         failedSummary: "Não foi possível enviar {{failed}} de {{total}} itens",
         updateHost: "Atualize o host para enviar arquivos",
-        alreadyUploading: "Aguarde o envio atual terminar",
         readFailed: "Não foi possível ler os arquivos soltos",
+        preparing: "Preparando envio…",
+        failedCount: "{{failed}} com falha",
+        moreFailures: "e mais {{more}}",
         conflict: {
           title: "Substituir itens existentes?",
           messageOne:
