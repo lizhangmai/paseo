@@ -648,8 +648,10 @@ export const en = {
         failed: "Upload failed",
         failedSummary: "{{failed}} of {{total}} items could not be uploaded",
         updateHost: "Update the host to upload files",
-        alreadyUploading: "Wait for the current upload to finish",
         readFailed: "Could not read the dropped files",
+        preparing: "Preparing upload…",
+        failedCount: "{{failed}} failed",
+        moreFailures: "and {{more}} more",
         conflict: {
           title: "Replace existing items?",
           messageOne:

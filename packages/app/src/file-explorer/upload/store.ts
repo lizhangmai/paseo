@@ -1,13 +1,13 @@
 import { create } from "zustand";
-import type { UploadFailure, UploadProgress } from "./run";
+import type { UploadQueueStatus } from "./queue";
 
 /**
- * A workspace's upload as the Files pane shows it. It lives outside the pane so an upload that
- * keeps running while the pane is closed still shows when the pane comes back.
+ * A workspace's uploads as the Files pane shows them. It lives outside the pane so uploads that
+ * keep running while the pane is closed still show when the pane comes back.
  */
 export type ExplorerUploadStatus =
-  | { status: "uploading"; progress: UploadProgress; cancel: () => void }
-  | { status: "failed"; failures: UploadFailure[]; totalItems: number };
+  | (Extract<UploadQueueStatus, { status: "uploading" }> & { cancel: () => void })
+  | Extract<UploadQueueStatus, { status: "failed" }>;
 
 interface ExplorerUploadStore {
   uploads: Record<string, ExplorerUploadStatus>;

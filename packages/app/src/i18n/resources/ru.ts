@@ -657,8 +657,10 @@ export const ru: TranslationResources = {
         failed: "Не удалось загрузить",
         failedSummary: "Не удалось загрузить элементов: {{failed}} из {{total}}",
         updateHost: "Обновите хост, чтобы загружать файлы",
-        alreadyUploading: "Дождитесь окончания текущей загрузки",
         readFailed: "Не удалось прочитать перетащенные файлы",
+        preparing: "Подготовка загрузки…",
+        failedCount: "Ошибок: {{failed}}",
+        moreFailures: "и ещё {{more}}",
         conflict: {
           title: "Заменить существующие элементы?",
           messageOne: "Файл или папка с именем «{{name}}» уже есть в папке назначения. Заменить?",

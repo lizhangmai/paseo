@@ -650,8 +650,10 @@ export const ko: TranslationResources = {
         failed: "업로드 실패",
         failedSummary: "{{total}}개 중 {{failed}}개를 업로드하지 못했습니다",
         updateHost: "파일을 업로드하려면 호스트를 업데이트하세요",
-        alreadyUploading: "현재 업로드가 끝날 때까지 기다려 주세요",
         readFailed: "드롭한 파일을 읽을 수 없습니다",
+        preparing: "업로드 준비 중…",
+        failedCount: "{{failed}}개 실패",
+        moreFailures: "외 {{more}}개",
         conflict: {
           title: "기존 항목을 바꾸시겠습니까?",
           messageOne: '대상 폴더에 "{{name}}" 파일 또는 폴더가 이미 있습니다. 바꾸시겠습니까?',

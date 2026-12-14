@@ -1,7 +1,7 @@
-import { useCallback } from "react";
+import { useCallback, useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
-import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { i18n } from "@/i18n/i18next";
 import { useSessionStore } from "@/stores/session-store";
 import { useToast } from "@/contexts/toast-context";
 import { confirmDialog } from "@/utils/confirm-dialog";
@@ -10,15 +10,21 @@ import {
   type DirectoryListingResult,
 } from "@/file-explorer/directory-listings";
 import { planUpload, resolveConflicts, type ConflictDecision, type DroppedEntry } from "./plan";
-import { runUpload } from "./run";
-import { useExplorerUploadStore } from "./store";
+import {
+  WorkspaceUploadQueue,
+  type UploadEntry,
+  type UploadQueueStatus,
+  type UploadRunResult,
+} from "./queue";
+import { uploadSlotsForHost } from "./slots";
+import { useExplorerUploadStore, type ExplorerUploadStatus } from "./store";
 
 interface UseExplorerUploadInput {
   serverId: string;
   workspaceRoot: string;
   stateKey: string | null;
   listDirectory: (path: string) => Promise<DirectoryListingResult>;
-  /** Re-lists the open folders once an upload ends, as the Refresh button does. */
+  /** Re-lists the open folders once uploads settle, as the Refresh button does. */
   refreshDirectories: () => Promise<unknown>;
   /** Shows what landed: the uploaded file opens, several entries select the first. */
   revealUploaded: (outcome: { uploadedPaths: string[]; singleFile: boolean }) => void;
@@ -26,7 +32,8 @@ interface UseExplorerUploadInput {
 
 /**
  * Uploads dropped device files into a workspace folder, VS Code style: ask once about names
- * that already exist, then stream every file with progress and a cancel in the Files pane.
+ * that already exist, then stream every file with progress and a cancel in the Files pane. A
+ * drop made while others upload joins them.
  */
 export function useExplorerUpload({
   serverId,
@@ -38,99 +45,120 @@ export function useExplorerUpload({
 }: UseExplorerUploadInput): (targetDirectory: string, entries: Promise<DroppedEntry[]>) => void {
   const { t } = useTranslation();
   const toast = useToast();
-  const setUpload = useExplorerUploadStore((state) => state.setUpload);
 
-  const upload = useCallback(
-    async (targetDirectory: string, droppedEntries: Promise<DroppedEntry[]>) => {
-      if (!stateKey) return;
-      const uploader = resolveUploader(serverId, stateKey);
-      if (uploader.status === "blocked") {
-        toast.error(t(uploader.reasonKey));
-        return;
-      }
-      const { client } = uploader;
-
-      let entries: DroppedEntry[];
-      try {
-        entries = await droppedEntries;
-      } catch {
-        toast.error(t("workspace.fileExplorer.upload.readFailed"));
-        return;
-      }
-      if (entries.length === 0) return;
-
-      const existingNames = namesIn(await listDirectory(targetDirectory));
-      const plan = planUpload({ targetDirectory, entries, existingNames });
-      const decision: ConflictDecision =
-        plan.conflicts.length > 0 ? await askAboutConflicts(t, plan.conflicts) : "replace";
-      const items = resolveConflicts(plan, decision);
-      if (items.length === 0) return;
-
-      const controller = new AbortController();
-      const cancel = () => controller.abort();
-      const outcome = await runUpload({
-        uploadEntry: (input) => client.uploadFileEntry(input),
-        cwd: workspaceRoot,
-        items,
-        signal: controller.signal,
-        onProgress: (progress) => setUpload(stateKey, { status: "uploading", progress, cancel }),
-      });
+  const showSettledUploads = useCallback(
+    async ({ batches, cancelled }: UploadRunResult) => {
       await refreshDirectories();
-
-      if (outcome.failures.length > 0) {
-        setUpload(stateKey, {
-          status: "failed",
-          failures: outcome.failures,
-          totalItems: items.length,
-        });
-      } else {
-        setUpload(stateKey, null);
-      }
-      if (outcome.uploadedPaths.length > 0 && !outcome.cancelled) {
-        const topLevelPaths = topLevelUploads(targetDirectory, outcome.uploadedPaths);
-        const singleFile = items.length === 1 && items[0].entry.kind === "file";
-        revealUploaded({ uploadedPaths: topLevelPaths, singleFile });
-      }
+      if (cancelled) return;
+      const landed = batches.filter((batch) => batch.uploadedPaths.length > 0);
+      const last = landed.at(-1);
+      if (!last) return;
+      revealUploaded({
+        uploadedPaths: topLevelUploads(last.targetDirectory, last.uploadedPaths),
+        singleFile: batches.length === 1 && last.singleFile,
+      });
     },
-    [
-      listDirectory,
-      refreshDirectories,
-      revealUploaded,
-      serverId,
-      setUpload,
-      stateKey,
-      t,
-      toast,
-      workspaceRoot,
-    ],
+    [refreshDirectories, revealUploaded],
   );
 
+  useEffect(() => {
+    if (!stateKey) return;
+    settledHandlers.set(stateKey, showSettledUploads);
+    return () => {
+      if (settledHandlers.get(stateKey) === showSettledUploads) settledHandlers.delete(stateKey);
+    };
+  }, [showSettledUploads, stateKey]);
+
   return useCallback(
-    (targetDirectory: string, entries: Promise<DroppedEntry[]>) => {
-      void upload(targetDirectory, entries);
+    (targetDirectory: string, droppedEntries: Promise<DroppedEntry[]>) => {
+      if (!stateKey) return;
+      const blockedReason = uploadBlockedReason(serverId);
+      if (blockedReason) {
+        toast.error(t(blockedReason));
+        return;
+      }
+      const queue = workspaceUploadQueue({ stateKey, serverId, cwd: workspaceRoot });
+      void queue.prepare(async ({ queuedNamesIn }) => {
+        let entries: DroppedEntry[];
+        try {
+          entries = await droppedEntries;
+        } catch {
+          toast.error(t("workspace.fileExplorer.upload.readFailed"));
+          return null;
+        }
+        if (entries.length === 0) return null;
+        const existingNames = namesIn(await listDirectory(targetDirectory));
+        for (const name of queuedNamesIn(targetDirectory)) existingNames.add(name);
+        const plan = planUpload({ targetDirectory, entries, existingNames });
+        const decision: ConflictDecision =
+          plan.conflicts.length > 0 ? await askAboutConflicts(t, plan.conflicts) : "replace";
+        return { targetDirectory, items: resolveConflicts(plan, decision) };
+      });
     },
-    [upload],
+    [listDirectory, serverId, stateKey, t, toast, workspaceRoot],
   );
 }
 
-type Uploader =
-  | { status: "ready"; client: DaemonClient }
-  | { status: "blocked"; reasonKey: string };
+/**
+ * Queues live per workspace for the whole app session, so uploads outlive the pane that
+ * started them. A mounted pane registers how to show settled uploads; without one, the next
+ * pane lists fresh folders anyway.
+ */
+const queues = new Map<string, WorkspaceUploadQueue>();
+const settledHandlers = new Map<string, (result: UploadRunResult) => Promise<void>>();
 
-/** Whether this host can take an upload into the workspace now, and through which client. */
-function resolveUploader(serverId: string, stateKey: string): Uploader {
-  if (useExplorerUploadStore.getState().uploads[stateKey]?.status === "uploading") {
-    return { status: "blocked", reasonKey: "workspace.fileExplorer.upload.alreadyUploading" };
-  }
+function workspaceUploadQueue(input: {
+  stateKey: string;
+  serverId: string;
+  cwd: string;
+}): WorkspaceUploadQueue {
+  const existing = queues.get(input.stateKey);
+  if (existing) return existing;
+  const { stateKey, serverId, cwd } = input;
+  const queue: WorkspaceUploadQueue = new WorkspaceUploadQueue({
+    cwd,
+    uploadEntry: uploadThroughCurrentClient(serverId),
+    slots: uploadSlotsForHost(serverId),
+    onStatus: (status) => {
+      useExplorerUploadStore.getState().setUpload(stateKey, toPaneStatus(status, queue));
+    },
+    onSettled: async (result) => {
+      await settledHandlers.get(stateKey)?.(result);
+    },
+  });
+  queues.set(stateKey, queue);
+  return queue;
+}
+
+/** Uploads through whichever client the host has when the item starts, across reconnects. */
+function uploadThroughCurrentClient(serverId: string): UploadEntry {
+  return (input) => {
+    const client = useSessionStore.getState().sessions[serverId]?.client;
+    if (!client) {
+      return Promise.reject(new Error(i18n.t("workspace.terminal.hostDisconnected")));
+    }
+    return client.uploadFileEntry(input);
+  };
+}
+
+function toPaneStatus(
+  status: UploadQueueStatus,
+  queue: WorkspaceUploadQueue,
+): ExplorerUploadStatus | null {
+  if (status.status === "idle") return null;
+  if (status.status === "failed") return status;
+  return { ...status, cancel: () => queue.cancel() };
+}
+
+/** Why this host cannot take an upload into the workspace now, if it cannot. */
+function uploadBlockedReason(serverId: string): string | null {
   const session = useSessionStore.getState().sessions[serverId];
-  if (!session?.client) {
-    return { status: "blocked", reasonKey: "workspace.terminal.hostDisconnected" };
-  }
+  if (!session?.client) return "workspace.terminal.hostDisconnected";
   // COMPAT(fsEntryUpload): added in v0.22.0, remove gate after 2027-06-14.
   if (session.serverInfo?.features?.fsEntryUpload !== true) {
-    return { status: "blocked", reasonKey: "workspace.fileExplorer.upload.updateHost" };
+    return "workspace.fileExplorer.upload.updateHost";
   }
-  return { status: "ready", client: session.client };
+  return null;
 }
 
 function namesIn(listing: DirectoryListingResult): Set<string> {

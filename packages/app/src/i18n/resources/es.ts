@@ -654,8 +654,10 @@ export const es: TranslationResources = {
         failed: "Error al subir",
         failedSummary: "No se pudieron subir {{failed}} de {{total}} elementos",
         updateHost: "Actualiza el host para subir archivos",
-        alreadyUploading: "Espera a que termine la subida actual",
         readFailed: "No se pudieron leer los archivos soltados",
+        preparing: "Preparando la subida…",
+        failedCount: "{{failed}} con error",
+        moreFailures: "y {{more}} más",
         conflict: {
           title: "¿Reemplazar los elementos existentes?",
           messageOne:
