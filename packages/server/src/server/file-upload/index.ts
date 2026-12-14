@@ -100,21 +100,34 @@ export async function writeUploadedImage(input: {
   };
 }
 
-interface FileUploadStoreOptions {
-  paseoHome: string;
-  staleUploadTimeoutMs?: number;
+/**
+ * Where one upload's bytes go and what the client hears when it ends. `UploadTransfers` drives
+ * every sink through the same frame sequence: open on FileBegin, append per FileChunk, then
+ * commit on FileEnd once every declared byte arrived. Any upload that does not commit is
+ * discarded.
+ */
+export interface UploadSink<TResponse> {
+  open(): Promise<void>;
+  append(bytes: Uint8Array): Promise<void>;
+  /** Throws to fail the upload; the sink is then discarded. */
+  commit(): Promise<TResponse>;
+  discard(): Promise<void>;
+  reject(error: string): TResponse;
 }
 
-interface PendingUpload {
+export interface UploadTransferInput<TResponse> {
   requestId: string;
-  id: string;
-  source: object;
-  completed: boolean;
-  finished(response: FileUploadResponse | null): void;
-  fileName: string;
-  mimeType: string;
   size: number;
-  path: string;
+  sink: UploadSink<TResponse>;
+}
+
+interface PendingUpload<TResponse> {
+  requestId: string;
+  source: object;
+  sink: UploadSink<TResponse>;
+  completed: boolean;
+  finished: (response: TResponse | null) => void;
+  size: number;
   receivedBytes: number;
   started: boolean;
   staleTimeout: ReturnType<typeof setTimeout>;
@@ -122,55 +135,51 @@ interface PendingUpload {
   cleanup?: Promise<void>;
 }
 
-export class FileUploadStore {
+/**
+ * Pending uploads keyed by connection and requestId. Frames for one upload apply in arrival
+ * order; an upload that stops receiving frames is cancelled after the stale timeout.
+ */
+export class UploadTransfers<TResponse> {
   private static readonly defaultStaleUploadTimeoutMs = 10 * 60 * 1000;
 
-  private readonly paseoHome: string;
   private readonly staleUploadTimeoutMs: number;
-  private readonly defaultSource = {};
-  private readonly pending = new Map<object, Map<string, PendingUpload>>();
+  private readonly pending = new Map<object, Map<string, PendingUpload<TResponse>>>();
 
-  constructor(options: FileUploadStoreOptions) {
-    this.paseoHome = options.paseoHome;
+  constructor(options: { staleUploadTimeoutMs?: number } = {}) {
     this.staleUploadTimeoutMs =
-      options.staleUploadTimeoutMs ?? FileUploadStore.defaultStaleUploadTimeoutMs;
+      options.staleUploadTimeoutMs ?? UploadTransfers.defaultStaleUploadTimeoutMs;
   }
 
-  beginUpload(
-    request: FileUploadRequest,
-    source: object = this.defaultSource,
-    finished: (response: FileUploadResponse | null) => void = () => {},
+  begin(
+    input: UploadTransferInput<TResponse>,
+    source: object,
+    finished: (response: TResponse | null) => void,
   ): () => Promise<void> {
-    const existingUpload = this.pending.get(source)?.get(request.requestId);
+    const existingUpload = this.pending.get(source)?.get(input.requestId);
     if (existingUpload) void this.cancel(existingUpload).catch(() => {});
-    const fileName = sanitizeFileName(request.fileName);
-    const id = `upload_${randomUUID()}`;
-    const uploadDir = join(this.paseoHome, "uploads", id);
-    const upload: PendingUpload = {
-      requestId: request.requestId,
-      id,
+    const upload: PendingUpload<TResponse> = {
+      requestId: input.requestId,
       source,
+      sink: input.sink,
       completed: false,
       finished,
-      fileName,
-      mimeType: request.mimeType,
-      size: request.size,
-      path: join(uploadDir, fileName),
+      size: input.size,
       receivedBytes: 0,
       started: false,
-      staleTimeout: this.createStaleUploadTimeout(source, request.requestId),
+      staleTimeout: this.createStaleUploadTimeout(source, input.requestId),
       queue: Promise.resolve(),
     };
-    const uploads = this.pending.get(source) ?? new Map<string, PendingUpload>();
-    uploads.set(request.requestId, upload);
+    const uploads = this.pending.get(source) ?? new Map<string, PendingUpload<TResponse>>();
+    uploads.set(input.requestId, upload);
     this.pending.set(source, uploads);
     return () => this.cancel(upload);
   }
 
-  async receiveFrame(
-    frame: FileTransferFrame,
-    source: object = this.defaultSource,
-  ): Promise<FileUploadResponse | null> {
+  isPending(requestId: string, source: object): boolean {
+    return this.pending.get(source)?.has(requestId) === true;
+  }
+
+  async receiveFrame(frame: FileTransferFrame, source: object): Promise<TResponse | null> {
     const upload = this.pending.get(source)?.get(frame.requestId);
     if (!upload) {
       return null;
@@ -193,9 +202,9 @@ export class FileUploadStore {
   }
 
   private async applyFrame(
-    upload: PendingUpload,
+    upload: PendingUpload<TResponse>,
     frame: FileTransferFrame,
-  ): Promise<FileUploadResponse | null> {
+  ): Promise<TResponse | null> {
     if (this.pending.get(upload.source)?.get(upload.requestId) !== upload) {
       return null;
     }
@@ -212,18 +221,17 @@ export class FileUploadStore {
       return await this.completeUpload(upload);
     } catch (error) {
       await this.removeFailedUpload(upload);
-      return buildUploadResponse(upload, getErrorMessage(error));
+      return upload.sink.reject(getErrorMessage(error));
     }
   }
 
-  private async startWriting(upload: PendingUpload): Promise<void> {
+  private async startWriting(upload: PendingUpload<TResponse>): Promise<void> {
     if (upload.started) throw new Error("Upload begin frame repeated.");
-    await mkdir(join(this.paseoHome, "uploads", upload.id), { recursive: true });
-    await writeFile(upload.path, new Uint8Array());
+    await upload.sink.open();
     upload.started = true;
   }
 
-  private async writeChunk(upload: PendingUpload, bytes: Uint8Array): Promise<void> {
+  private async writeChunk(upload: PendingUpload<TResponse>, bytes: Uint8Array): Promise<void> {
     if (!upload.started) {
       throw new Error("Upload chunks arrived before file begin.");
     }
@@ -233,23 +241,22 @@ export class FileUploadStore {
         `Upload exceeded declared size: expected ${upload.size}, received ${nextReceivedBytes}.`,
       );
     }
-    await appendFile(upload.path, bytes);
+    await upload.sink.append(bytes);
     upload.receivedBytes += bytes.byteLength;
   }
 
-  private async completeUpload(upload: PendingUpload): Promise<FileUploadResponse> {
+  private async completeUpload(upload: PendingUpload<TResponse>): Promise<TResponse> {
     if (!upload.started) throw new Error("Upload ended before file begin.");
     this.clearPendingUpload(upload);
     if (upload.receivedBytes !== upload.size) {
-      await this.removeUploadDirectory(upload);
-      return buildUploadResponse(
-        upload,
+      await upload.sink.discard();
+      return upload.sink.reject(
         `Upload size mismatch: expected ${upload.size}, received ${upload.receivedBytes}.`,
       );
     }
-    await assertUploadedFileMatches(upload);
+    const response = await upload.sink.commit();
     upload.completed = true;
-    return buildUploadResponse(upload, null);
+    return response;
   }
 
   private createStaleUploadTimeout(
@@ -264,53 +271,136 @@ export class FileUploadStore {
     return timeout;
   }
 
-  private refreshStaleUploadTimeout(upload: PendingUpload): void {
+  private refreshStaleUploadTimeout(upload: PendingUpload<TResponse>): void {
     clearTimeout(upload.staleTimeout);
     upload.staleTimeout = this.createStaleUploadTimeout(upload.source, upload.requestId);
   }
 
-  private cancel(upload: PendingUpload): Promise<void> {
+  private cancel(upload: PendingUpload<TResponse>): Promise<void> {
     if (upload.cleanup) return upload.cleanup;
     this.clearPendingUpload(upload);
     upload.cleanup = upload.queue.then(async () => {
-      if (!upload.completed) await this.removeUploadDirectory(upload);
+      if (!upload.completed) await upload.sink.discard();
       return undefined;
     });
     upload.finished(null);
     return upload.cleanup;
   }
 
-  private clearPendingUpload(upload: PendingUpload): void {
+  private clearPendingUpload(upload: PendingUpload<TResponse>): void {
     clearTimeout(upload.staleTimeout);
     const uploads = this.pending.get(upload.source);
     if (uploads?.get(upload.requestId) === upload) uploads.delete(upload.requestId);
     if (uploads?.size === 0) this.pending.delete(upload.source);
   }
 
-  private async removeFailedUpload(upload: PendingUpload): Promise<void> {
+  private async removeFailedUpload(upload: PendingUpload<TResponse>): Promise<void> {
     this.clearPendingUpload(upload);
-    await this.removeUploadDirectory(upload);
-  }
-
-  private async removeUploadDirectory(upload: PendingUpload): Promise<void> {
-    await rm(join(this.paseoHome, "uploads", upload.id), { recursive: true, force: true });
+    await upload.sink.discard();
   }
 }
 
-function buildUploadResponse(upload: PendingUpload, error: string | null): FileUploadResponse {
+interface FileUploadStoreOptions {
+  paseoHome: string;
+  staleUploadTimeoutMs?: number;
+}
+
+/** Chat attachment uploads, stored under `$PASEO_HOME/uploads/<id>/<file name>`. */
+export class FileUploadStore {
+  private readonly paseoHome: string;
+  private readonly defaultSource = {};
+  private readonly transfers: UploadTransfers<FileUploadResponse>;
+
+  constructor(options: FileUploadStoreOptions) {
+    this.paseoHome = options.paseoHome;
+    this.transfers = new UploadTransfers({ staleUploadTimeoutMs: options.staleUploadTimeoutMs });
+  }
+
+  beginUpload(
+    request: FileUploadRequest,
+    source: object = this.defaultSource,
+    finished: (response: FileUploadResponse | null) => void = () => {},
+  ): () => Promise<void> {
+    const attachment: UploadedAttachmentFile = {
+      requestId: request.requestId,
+      id: `upload_${randomUUID()}`,
+      fileName: sanitizeFileName(request.fileName),
+      mimeType: request.mimeType,
+      size: request.size,
+    };
+    return this.transfers.begin(
+      {
+        requestId: request.requestId,
+        size: request.size,
+        sink: attachmentUploadSink(this.paseoHome, attachment),
+      },
+      source,
+      finished,
+    );
+  }
+
+  receiveFrame(
+    frame: FileTransferFrame,
+    source: object = this.defaultSource,
+  ): Promise<FileUploadResponse | null> {
+    return this.transfers.receiveFrame(frame, source);
+  }
+}
+
+interface UploadedAttachmentFile {
+  requestId: string;
+  id: string;
+  fileName: string;
+  mimeType: string;
+  size: number;
+}
+
+function attachmentUploadSink(
+  paseoHome: string,
+  attachment: UploadedAttachmentFile,
+): UploadSink<FileUploadResponse> {
+  const directory = join(paseoHome, "uploads", attachment.id);
+  const path = join(directory, attachment.fileName);
+  return {
+    async open() {
+      await mkdir(directory, { recursive: true });
+      await writeFile(path, new Uint8Array());
+    },
+    async append(bytes) {
+      await appendFile(path, bytes);
+    },
+    async commit() {
+      await assertUploadedFileMatches(path, attachment.size);
+      return buildUploadResponse({ attachment, path, error: null });
+    },
+    async discard() {
+      await rm(directory, { recursive: true, force: true });
+    },
+    reject(error) {
+      return buildUploadResponse({ attachment, path, error });
+    },
+  };
+}
+
+function buildUploadResponse(input: {
+  attachment: UploadedAttachmentFile;
+  path: string;
+  error: string | null;
+}): FileUploadResponse {
+  const { attachment, path, error } = input;
   return {
     type: "file.upload.response",
     payload: {
-      requestId: upload.requestId,
+      requestId: attachment.requestId,
       file: error
         ? null
         : {
             type: "uploaded_file",
-            id: upload.id,
-            fileName: upload.fileName,
-            mimeType: upload.mimeType,
-            size: upload.size,
-            path: upload.path,
+            id: attachment.id,
+            fileName: attachment.fileName,
+            mimeType: attachment.mimeType,
+            size: attachment.size,
+            path,
           },
       error,
     },
@@ -318,14 +408,12 @@ function buildUploadResponse(upload: PendingUpload, error: string | null): FileU
 }
 
 // lstat, not stat: the receipt must describe the path itself, not whatever a link points to.
-async function assertUploadedFileMatches(upload: PendingUpload): Promise<void> {
-  const stats = await lstat(upload.path).catch(() => null);
+async function assertUploadedFileMatches(path: string, size: number): Promise<void> {
+  const stats = await lstat(path).catch(() => null);
   if (!stats) throw new Error("Uploaded file is missing on disk.");
   if (!stats.isFile()) throw new Error("Uploaded file is not a regular file.");
-  if (stats.size !== upload.size) {
-    throw new Error(
-      `Uploaded file size mismatch: expected ${upload.size}, found ${stats.size} on disk.`,
-    );
+  if (stats.size !== size) {
+    throw new Error(`Uploaded file size mismatch: expected ${size}, found ${stats.size} on disk.`);
   }
 }
 

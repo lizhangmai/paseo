@@ -10,6 +10,8 @@ import {
   FileEntryDuplicateResponseSchema,
   FileEntryRenameRequestSchema,
   FileEntryRenameResponseSchema,
+  FileEntryUploadRequestSchema,
+  FileEntryUploadResponseSchema,
   ServerInfoStatusPayloadSchema,
 } from "./messages.js";
 
@@ -22,6 +24,7 @@ describe("file context action messages", () => {
     });
     expect(legacy.features?.fsEntryOps).toBeUndefined();
     expect(legacy.features?.fsEntryDuplicate).toBeUndefined();
+    expect(legacy.features?.fsEntryUpload).toBeUndefined();
     expect(legacy.features?.checkoutDiscardChanges).toBeUndefined();
 
     const current = ServerInfoStatusPayloadSchema.parse({
@@ -30,12 +33,14 @@ describe("file context action messages", () => {
       features: {
         fsEntryOps: true,
         fsEntryDuplicate: true,
+        fsEntryUpload: true,
         checkoutDiscardChanges: true,
       },
     });
     expect(current.features).toMatchObject({
       fsEntryOps: true,
       fsEntryDuplicate: true,
+      fsEntryUpload: true,
       checkoutDiscardChanges: true,
     });
   });
@@ -143,6 +148,32 @@ describe("file context action messages", () => {
       },
     };
     expect(FileEntryDeleteResponseSchema.parse(response)).toEqual(response);
+  });
+
+  test("round-trips file entry upload requests and responses", () => {
+    const request = {
+      type: "fs.entry.upload.request",
+      cwd: "/workspace",
+      path: "assets/logo.png",
+      kind: "file",
+      size: 2048,
+      overwrite: false,
+      requestId: "upload-1",
+    };
+    expect(FileEntryUploadRequestSchema.parse(request)).toEqual(request);
+
+    const response = {
+      type: "fs.entry.upload.response",
+      payload: {
+        cwd: "/workspace",
+        path: "assets/logo.png",
+        uploadedPath: "assets/logo.png",
+        success: true,
+        error: null,
+        requestId: "upload-1",
+      },
+    };
+    expect(FileEntryUploadResponseSchema.parse(response)).toEqual(response);
   });
 
   test("round-trips checkout discard requests and responses", () => {

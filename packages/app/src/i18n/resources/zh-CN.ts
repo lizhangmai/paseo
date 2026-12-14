@@ -642,6 +642,25 @@ export const zhCN: TranslationResources = {
         filePlaceholder: "文件名",
         folderPlaceholder: "文件夹名称",
       },
+      upload: {
+        progress: "正在上传第 {{completed}} / {{total}} 项 · {{percent}}%",
+        cancel: "取消上传",
+        dismiss: "关闭",
+        failed: "上传失败",
+        failedSummary: "{{total}} 项中有 {{failed}} 项未能上传",
+        updateHost: "请更新主机以上传文件",
+        alreadyUploading: "请等待当前上传完成",
+        readFailed: "无法读取拖入的文件",
+        conflict: {
+          title: "替换已有项目？",
+          messageOne: "目标文件夹中已存在名为“{{name}}”的文件或文件夹。要替换它吗？",
+          messageMany:
+            "以下 {{total}} 个文件或文件夹已存在于目标文件夹中。要替换它们吗？\n\n{{names}}",
+          detail: "同名文件将被覆盖，文件夹将被合并。此操作无法撤销。",
+          replace: "替换",
+          skip: "跳过",
+        },
+      },
     },
     setup: {
       updateHost: "更新主机以查看工作区设置详情",

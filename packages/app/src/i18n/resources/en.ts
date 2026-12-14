@@ -641,6 +641,27 @@ export const en = {
         filePlaceholder: "File name",
         folderPlaceholder: "Folder name",
       },
+      upload: {
+        progress: "Uploading {{completed}} of {{total}} · {{percent}}%",
+        cancel: "Cancel upload",
+        dismiss: "Dismiss",
+        failed: "Upload failed",
+        failedSummary: "{{failed}} of {{total}} items could not be uploaded",
+        updateHost: "Update the host to upload files",
+        alreadyUploading: "Wait for the current upload to finish",
+        readFailed: "Could not read the dropped files",
+        conflict: {
+          title: "Replace existing items?",
+          messageOne:
+            'A file or folder named "{{name}}" already exists in the destination folder. Do you want to replace it?',
+          messageMany:
+            "These {{total}} files or folders already exist in the destination folder. Do you want to replace them?\n\n{{names}}",
+          detail:
+            "Files with the same name are overwritten and folders are merged. This cannot be undone.",
+          replace: "Replace",
+          skip: "Skip",
+        },
+      },
     },
     setup: {
       updateHost: "Update the host to view workspace setup details",

@@ -99,6 +99,10 @@ import { useWorkspaceFields } from "@/stores/session-store-hooks";
 import { useOpenDirectoryInEditor } from "@/workspace/open-in-editor/directory";
 import { useWorkspaceFileActions } from "@/workspace/file-actions";
 import { useScrollToRevealedEntry } from "@/file-explorer/use-scroll-to-revealed-entry";
+import { dropRowDataSet, isInDropDirectory } from "@/file-explorer/upload/drop-target";
+import { UploadStatusBar } from "@/file-explorer/upload/upload-status-bar";
+import { useExplorerFileDrop } from "@/file-explorer/upload/use-explorer-file-drop";
+import { useExplorerUpload } from "@/file-explorer/upload/use-explorer-upload";
 
 const SORT_OPTIONS: { value: SortOption }[] = [
   { value: "name" },
@@ -159,6 +163,8 @@ interface TreeRowItemProps extends EntryRowActions {
   onRevealInFiles?: (path: string) => void;
   onCollapseDirectory?: (path: string) => void;
   testID?: string;
+  /** The row sits inside the folder that device files dragged over the pane would land in. */
+  isDropTarget?: boolean;
 }
 
 function EntryIcon({
@@ -313,6 +319,7 @@ function TreeRowItem({
   onRenameEntry,
   onDuplicateEntry,
   onDeleteEntry,
+  isDropTarget = false,
   testID,
 }: TreeRowItemProps) {
   const [isHovered, setIsHovered] = useState(false);
@@ -345,8 +352,13 @@ function TreeRowItem({
       workspaceTreeRowStyles.row,
       { paddingLeft: treeRowPaddingLeft(depth) },
       (Boolean(hovered) || pressed || isSelected) && workspaceTreeRowStyles.active,
+      isDropTarget && styles.dropTarget,
     ],
-    [depth, isSelected],
+    [depth, isDropTarget, isSelected],
+  );
+  const dropDataSet = useMemo(
+    () => dropRowDataSet({ path: entry.path, kind: entry.kind }),
+    [entry.kind, entry.path],
   );
 
   const handleCopy = useCallback(() => {
@@ -416,6 +428,7 @@ function TreeRowItem({
         onHoverOut={hideNameHover}
         accessibilityState={accessibilityState}
         aria-selected={isSelected}
+        dataSet={dropDataSet}
         testID={testID}
       >
         <TreeIndentGuides depth={depth} />
@@ -503,6 +516,7 @@ export function FileExplorerPane({
 
   const {
     revealDirectory,
+    revealEntry,
     requestDirectoryListing,
     invalidateDirectoryListings,
     createEntry,
@@ -980,6 +994,72 @@ export function FileExplorerPane({
     void refreshFilterResults();
   }, [refetchExplorer, refreshFilterResults]);
 
+  const listDirectoryForUpload = useCallback(
+    (path: string) =>
+      requestDirectoryListing(path, {
+        recordHistory: false,
+        setCurrentPath: false,
+      }),
+    [requestDirectoryListing],
+  );
+  const refreshAfterUpload = useCallback(
+    () => Promise.all([refetchExplorer(), refreshFilterResults()]),
+    [refetchExplorer, refreshFilterResults],
+  );
+  const revealUploaded = useCallback(
+    ({ uploadedPaths, singleFile }: { uploadedPaths: string[]; singleFile: boolean }) => {
+      const first = uploadedPaths[0];
+      if (!first) {
+        return;
+      }
+      void revealEntry(first);
+      if (singleFile) {
+        onOpenFile?.(first);
+      }
+    },
+    [onOpenFile, revealEntry],
+  );
+  const startUpload = useExplorerUpload({
+    serverId,
+    workspaceRoot: normalizedWorkspaceRoot,
+    stateKey: workspaceStateKey,
+    listDirectory: listDirectoryForUpload,
+    refreshDirectories: refreshAfterUpload,
+    revealUploaded,
+  });
+  const expandDirectoryForDrop = useCallback(
+    (path: string) => {
+      if (!workspaceStateKey) {
+        return;
+      }
+      setExpandedPathsForWorkspace(workspaceStateKey, (currentPaths) =>
+        setExpandedDirectoryPath({
+          currentExpandedPaths: currentPaths,
+          directoryPath: path,
+          expanded: true,
+        }),
+      );
+      if (!directories.has(path)) {
+        void requestDirectoryListing(path, {
+          recordHistory: false,
+          setCurrentPath: false,
+        });
+      }
+    },
+    [directories, requestDirectoryListing, setExpandedPathsForWorkspace, workspaceStateKey],
+  );
+  const isDirectoryExpanded = useCallback(
+    (path: string) => expandedPaths.has(path),
+    [expandedPaths],
+  );
+  const fileDrop = useExplorerFileDrop({
+    enabled: hasWorkspaceScope,
+    isDirectoryExpanded,
+    expandDirectory: expandDirectoryForDrop,
+    onDrop: startUpload,
+  });
+  const { dropDirectory } = fileDrop;
+
   const sortLabels = useMemo(
     () => ({
       name: t("workspace.fileExplorer.sort.name"),
@@ -1112,10 +1192,12 @@ export function FileExplorerPane({
           isDirectoryLoading={isDirectoryLoading}
           actions={rowActions}
           onCollapseDirectory={handleCollapseDirectory}
+          dropDirectory={dropDirectory}
         />
       );
     },
     [
+      dropDirectory,
       expandedPaths,
       handleCollapseDirectory,
       handleDraftCommit,
@@ -1160,11 +1242,13 @@ export function FileExplorerPane({
           isExpanded={false}
           isSelected={selectedEntryPath === match.path}
           loading={false}
+          isDropTarget={isInDropDirectory(match.path, dropDirectory)}
           testID={`file-filter-row-${index}`}
         />
       );
     },
     [
+      dropDirectory,
       fileActions,
       handleEditCancel,
       handleRenameCommit,
@@ -1207,6 +1291,7 @@ export function FileExplorerPane({
       {...{
         onContextMenu: (event: { preventDefault?: () => void }) => event.preventDefault?.(),
       }}
+      ref={fileDrop.dropRef}
       style={styles.container}
     >
       <FileExplorerPaneContent
@@ -1234,6 +1319,7 @@ export function FileExplorerPane({
         handleBackFromError={handleBackFromError}
         handleRetry={handleRetry}
         sortTriggerStyle={sortTriggerStyle}
+        isRootDropTarget={dropDirectory === "."}
       />
     </View>
   );
@@ -1256,9 +1342,11 @@ function isFileExplorerRowTarget(target: unknown): boolean {
 function RootCreationContextTarget({
   children,
   enabled,
+  isDropTarget,
 }: {
   children: ReactNode;
   enabled: boolean;
+  isDropTarget: boolean;
 }) {
   const contextMenu = useContextMenu();
   const handleContextMenu = useCallback(
@@ -1282,7 +1370,7 @@ function RootCreationContextTarget({
   return (
     <View
       {...{ onContextMenu: handleContextMenu }}
-      style={styles.rootContextTarget}
+      style={[styles.rootContextTarget, isDropTarget && styles.dropTarget]}
       testID="files-empty-area"
     >
       {children}
@@ -1316,6 +1404,8 @@ interface FileExplorerPaneContentProps {
   handleBackFromError: () => void;
   handleRetry: () => void;
   sortTriggerStyle: (state: PressableStateCallbackType) => StyleProp<ViewStyle>;
+  /** Device files dragged over the pane would land at the workspace root. */
+  isRootDropTarget: boolean;
 }
 
 function FileExplorerPaneContent(props: FileExplorerPaneContentProps) {
@@ -1346,6 +1436,7 @@ function FileExplorerPaneContent(props: FileExplorerPaneContentProps) {
     handleBackFromError,
     handleRetry,
     sortTriggerStyle: sortTriggerStyleProp,
+    isRootDropTarget,
   } = props;
 
   const showHiddenFiles = usePanelStore((state) => state.explorerShowHiddenFiles);
@@ -1502,7 +1593,10 @@ function FileExplorerPaneContent(props: FileExplorerPaneContentProps) {
         />
       ) : (
         <ContextMenu>
-          <RootCreationContextTarget enabled={Boolean(onNewEntryAtRoot)}>
+          <RootCreationContextTarget
+            enabled={Boolean(onNewEntryAtRoot)}
+            isDropTarget={isRootDropTarget}
+          >
             {listRows.length === 0 ? (
               <View style={styles.centerState}>
                 <Text style={styles.emptyText}>{emptyLabel}</Text>
@@ -1539,6 +1633,7 @@ function FileExplorerPaneContent(props: FileExplorerPaneContentProps) {
           ) : null}
         </ContextMenu>
       )}
+      <UploadStatusBar stateKey={filterStateKey} />
     </View>
   );
 }
@@ -1649,6 +1744,7 @@ function TreeRowDispatcher({
   isDirectoryLoading,
   actions,
   onCollapseDirectory,
+  dropDirectory,
 }: {
   serverId: string;
   workspaceId?: string | null;
@@ -1659,6 +1755,7 @@ function TreeRowDispatcher({
   isDirectoryLoading: (path: string) => boolean;
   actions: EntryRowActions;
   onCollapseDirectory: (path: string) => void;
+  dropDirectory: string | null;
 }) {
   const entry = row.entry;
   const isDirectory = entry.kind === "directory";
@@ -1674,6 +1771,7 @@ function TreeRowDispatcher({
       isSelected={selectedEntryPath === entry.path}
       loading={isDirectory && isDirectoryLoading(entry.path)}
       onCollapseDirectory={onCollapseDirectory}
+      isDropTarget={isInDropDirectory(entry.path, dropDirectory)}
       testID={`file-explorer-row-${index}`}
     />
   );
@@ -1843,6 +1941,9 @@ const styles = StyleSheet.create((theme) => ({
   rootContextTarget: {
     flex: 1,
     minHeight: 0,
+  },
+  dropTarget: {
+    backgroundColor: theme.colors.interactionHighlight,
   },
   centerState: {
     flex: 1,

@@ -335,6 +335,14 @@ from one stable file handle. Each transfer awaits completion of its own physical
 reading the next chunk; it is scoped to the requesting physical socket and does not queue unrelated
 messages or transfers.
 
+Uploads use the same frames after a JSON request that names the `requestId`. `file.upload.request`
+stores a chat attachment under `$PASEO_HOME/uploads`; `fs.entry.upload.request` puts a file dropped on
+the Files tree into the workspace. A workspace upload streams into a temporary file beside its
+destination and renames it into place on `FileEnd`, so agents and watchers never see a partial file
+and a rename never crosses file systems. Ending early, with fewer bytes than the request declared,
+cancels the upload and leaves nothing behind; that is how the client's cancel works, so there is no
+cancel message.
+
 ### Compatibility rules
 
 - WebSocket schemas are append-only. Add fields, do not remove fields, and never make optional fields required.

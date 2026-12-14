@@ -4797,6 +4797,170 @@ test("uploadFile sends metadata request and file bytes as binary chunks", async 
   });
 });
 
+async function connectUploadClient() {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connectPromise = client.connect();
+  mock.triggerOpen();
+  await connectPromise;
+  return { client, mock };
+}
+
+function sentUploadFrames(mock: ReturnType<typeof createMockTransport>) {
+  return mock.sent.slice(1).map(assertUint8Array).map(decodeFileTransferFrame);
+}
+
+function entryUploadResponse(input: { path: string; error: string | null }) {
+  return wrapSessionMessage({
+    type: "fs.entry.upload.response",
+    payload: {
+      cwd: "/workspace",
+      path: input.path,
+      uploadedPath: input.error ? null : input.path,
+      success: input.error === null,
+      error: input.error,
+      requestId: "req-entry",
+    },
+  });
+}
+
+test("uploadFileEntry reads a file chunk by chunk and reports progress", async () => {
+  const { client, mock } = await connectUploadClient();
+  const content = new TextEncoder().encode("hello world");
+  const reads: Array<[number, number]> = [];
+  const progress: number[] = [];
+
+  const upload = client.uploadFileEntry({
+    cwd: "/workspace",
+    path: "docs/notes.txt",
+    entry: {
+      kind: "file",
+      size: content.byteLength,
+      readChunk: async (start, end) => {
+        reads.push([start, end]);
+        return content.subarray(start, end);
+      },
+    },
+    overwrite: false,
+    onProgress: (sentBytes) => progress.push(sentBytes),
+    requestId: "req-entry",
+    chunkSize: 5,
+  });
+  await vi.waitFor(() => {
+    expect(sentUploadFrames(mock).at(-1)?.opcode).toBe(FileTransferOpcode.FileEnd);
+  });
+
+  expect(JSON.parse(assertStr(mock.sent[0]))).toEqual({
+    type: "session",
+    message: {
+      type: "fs.entry.upload.request",
+      cwd: "/workspace",
+      path: "docs/notes.txt",
+      kind: "file",
+      size: 11,
+      overwrite: false,
+      requestId: "req-entry",
+    },
+  });
+  expect(
+    sentUploadFrames(mock).map((frame) => [frame.opcode, new TextDecoder().decode(frame.payload)]),
+  ).toEqual([
+    [FileTransferOpcode.FileBegin, ""],
+    [FileTransferOpcode.FileChunk, "hello"],
+    [FileTransferOpcode.FileChunk, " worl"],
+    [FileTransferOpcode.FileChunk, "d"],
+    [FileTransferOpcode.FileEnd, ""],
+  ]);
+  expect(reads).toEqual([
+    [0, 5],
+    [5, 10],
+    [10, 11],
+  ]);
+  expect(progress).toEqual([5, 10, 11]);
+
+  mock.triggerMessage(entryUploadResponse({ path: "docs/notes.txt", error: null }));
+  await expect(upload).resolves.toEqual({
+    cwd: "/workspace",
+    path: "docs/notes.txt",
+    uploadedPath: "docs/notes.txt",
+    success: true,
+    error: null,
+    requestId: "req-entry",
+  });
+});
+
+test("uploadFileEntry ends an aborted upload early so the daemon discards it", async () => {
+  const { client, mock } = await connectUploadClient();
+  const controller = new AbortController();
+  const content = new TextEncoder().encode("hello world");
+
+  const upload = client.uploadFileEntry({
+    cwd: "/workspace",
+    path: "notes.txt",
+    entry: {
+      kind: "file",
+      size: content.byteLength,
+      readChunk: (start, end) => {
+        controller.abort();
+        return content.subarray(start, end);
+      },
+    },
+    overwrite: false,
+    signal: controller.signal,
+    requestId: "req-entry",
+    chunkSize: 5,
+  });
+  await vi.waitFor(() => {
+    expect(sentUploadFrames(mock).at(-1)?.opcode).toBe(FileTransferOpcode.FileEnd);
+  });
+
+  expect(sentUploadFrames(mock).map((frame) => frame.opcode)).toEqual([
+    FileTransferOpcode.FileBegin,
+    FileTransferOpcode.FileChunk,
+    FileTransferOpcode.FileEnd,
+  ]);
+  const cancelled = "Upload size mismatch: expected 11, received 5.";
+  mock.triggerMessage(entryUploadResponse({ path: "notes.txt", error: cancelled }));
+  await expect(upload).resolves.toMatchObject({ success: false, error: cancelled });
+});
+
+test("uploadFileEntry creates a folder without sending file frames", async () => {
+  const { client, mock } = await connectUploadClient();
+
+  const upload = client.uploadFileEntry({
+    cwd: "/workspace",
+    path: "docs/empty",
+    entry: { kind: "directory" },
+    overwrite: false,
+    requestId: "req-entry",
+  });
+  await vi.waitFor(() => {
+    expect(mock.sent).toHaveLength(1);
+  });
+
+  expect(JSON.parse(assertStr(mock.sent[0]))).toEqual({
+    type: "session",
+    message: {
+      type: "fs.entry.upload.request",
+      cwd: "/workspace",
+      path: "docs/empty",
+      kind: "directory",
+      size: 0,
+      overwrite: false,
+      requestId: "req-entry",
+    },
+  });
+  mock.triggerMessage(entryUploadResponse({ path: "docs/empty", error: null }));
+  await expect(upload).resolves.toMatchObject({ uploadedPath: "docs/empty", success: true });
+});
+
 test("normalizes workspace_setup_progress into a workspace-scoped daemon event", async () => {
   const logger = createMockLogger();
   const mock = createMockTransport();

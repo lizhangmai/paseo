@@ -14,6 +14,8 @@ import type {
   FileEntryDeleteRequest,
   FileEntryDuplicateRequest,
   FileEntryRenameRequest,
+  FileEntryUploadRequest,
+  FileEntryUploadResponse,
   FileExplorerRequest,
   FileUploadRequest,
   FileSubscribeRequest,
@@ -22,12 +24,15 @@ import type {
   SessionInboundMessage,
   SessionOutboundMessage,
 } from "../../messages.js";
-import { FileUploadStore } from "../../file-upload/index.js";
+import { FileUploadStore, UploadTransfers } from "../../file-upload/index.js";
 import type { DownloadTokenStore } from "../../file-download/token-store.js";
 import {
   createExplorerEntry,
+  createExplorerFileUpload,
   deleteExplorerEntry,
   duplicateExplorerEntry,
+  ensureExplorerDirectory,
+  type ExplorerEntryMutationResult,
   getDownloadableFileInfo,
   getExplorerFileVersion,
   listDirectoryEntries,
@@ -74,6 +79,7 @@ export class WorkspaceFilesSession {
   private readonly downloadTokenStore: DownloadTokenStore;
   private readonly logger: pino.Logger;
   private readonly fileUploads: FileUploadStore;
+  private readonly entryUploads = new UploadTransfers<FileEntryUploadResponse>();
   private readonly fileObserver: FileObserver;
   private readonly daemonState: DaemonStateGuard;
 
@@ -462,7 +468,71 @@ export class WorkspaceFilesSession {
     });
   }
 
+  /**
+   * A folder is created before the response. A file registers before this returns, so the
+   * transfer frames that follow the request find it; they then decide the response.
+   */
+  async handleFileEntryUploadRequest(
+    request: FileEntryUploadRequest,
+    ownership: SessionDelivery,
+  ): Promise<void> {
+    const refused =
+      this.reachesDaemonState(request.cwd, request.path) ||
+      this.reachesDaemonState(request.cwd, path.dirname(request.path));
+    if (refused) {
+      this.host.emit(buildEntryUploadResponse(request, DAEMON_STATE_REFUSAL));
+      return;
+    }
+    if (request.kind === "directory") {
+      const result = await ensureExplorerDirectory({
+        root: request.cwd,
+        relativePath: request.path,
+      });
+      this.host.emit(buildEntryUploadResponse(request, result));
+      return;
+    }
+
+    let cancel: (() => Promise<void>) | undefined;
+    const operation = ownership.operation(
+      (message) =>
+        message.type === "fs.entry.upload.response" &&
+        message.payload.requestId === request.requestId,
+      () => cancel?.(),
+    );
+    const upload = createExplorerFileUpload({
+      root: request.cwd,
+      relativePath: request.path,
+      size: request.size,
+      overwrite: request.overwrite,
+    });
+    cancel = this.entryUploads.begin(
+      {
+        requestId: request.requestId,
+        size: request.size,
+        sink: {
+          open: () => upload.open(),
+          append: (bytes) => upload.append(bytes),
+          commit: async () =>
+            buildEntryUploadResponse(request, { status: "ok", path: await upload.commit() }),
+          discard: () => upload.discard(),
+          reject: (error) => buildEntryUploadResponse(request, { status: "error", error }),
+        },
+      },
+      operation.source,
+      (response) => {
+        if (response) operation.emit(response);
+        void operation
+          .release()
+          .catch((error) => this.logger.error({ err: error }, "Upload cleanup failed"));
+      },
+    );
+  }
+
   async handleFileTransferFrame(frame: FileTransferFrame, source: object): Promise<void> {
+    if (this.entryUploads.isPending(frame.requestId, source)) {
+      await this.entryUploads.receiveFrame(frame, source);
+      return;
+    }
     await this.fileUploads.receiveFrame(frame, source);
   }
 
@@ -585,3 +655,20 @@ export class WorkspaceFilesSession {
 }
 
 const DAEMON_STATE_REFUSAL = { status: "error", error: DAEMON_STATE_ACCESS_MESSAGE } as const;
+
+function buildEntryUploadResponse(
+  request: FileEntryUploadRequest,
+  result: ExplorerEntryMutationResult,
+): FileEntryUploadResponse {
+  return {
+    type: "fs.entry.upload.response",
+    payload: {
+      cwd: request.cwd,
+      path: request.path,
+      uploadedPath: result.status === "ok" ? result.path : null,
+      success: result.status === "ok",
+      error: result.status === "ok" ? null : result.error,
+      requestId: request.requestId,
+    },
+  };
+}

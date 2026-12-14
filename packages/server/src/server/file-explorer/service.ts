@@ -794,6 +794,198 @@ export async function deleteExplorerEntry({
   }
 }
 
+export interface ExplorerUploadParams {
+  root: string;
+  relativePath: string;
+}
+
+/** Creates a folder and any missing parents, keeping a folder that already exists. */
+export async function ensureExplorerDirectory({
+  root,
+  relativePath,
+}: ExplorerUploadParams): Promise<ExplorerEntryMutationResult> {
+  try {
+    const directory = await ensureScopedDirectory({ root, relativePath });
+    return {
+      status: "ok",
+      path: normalizeRelativePath({ root, targetPath: directory.requestedPath }),
+    };
+  } catch (error) {
+    return { status: "error", error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+export interface ExplorerFileUploadParams extends ExplorerUploadParams {
+  size: number;
+  overwrite: boolean;
+}
+
+/**
+ * Receives an uploaded file beside its destination and renames it into place once complete, so
+ * the destination never holds a partial file.
+ */
+export interface ExplorerFileUpload {
+  /** Creates missing parent folders and refuses a destination that is taken. */
+  open(): Promise<void>;
+  append(bytes: Uint8Array): Promise<void>;
+  /** Moves the complete file into place and returns its workspace-relative path. */
+  commit(): Promise<string>;
+  discard(): Promise<void>;
+}
+
+export function createExplorerFileUpload({
+  root,
+  relativePath,
+  size,
+  overwrite,
+}: ExplorerFileUploadParams): ExplorerFileUpload {
+  const name = path.basename(relativePath.trim());
+  let destinationPath: string | null = null;
+  let uploadedPath: string | null = null;
+  let temporaryPath: string | null = null;
+  let handle: FileHandle | null = null;
+
+  async function closeHandle(): Promise<void> {
+    const opened = handle;
+    handle = null;
+    await opened?.close();
+  }
+
+  return {
+    async open() {
+      if (!name || name === "." || name === "..") {
+        throw new Error("Invalid name");
+      }
+      const directory = await ensureScopedDirectory({
+        root,
+        relativePath: path.dirname(relativePath.trim()),
+      });
+      const targetPath = path.join(directory.resolvedPath, name);
+      const existing = await lstatIfPresent(targetPath);
+      if (existing?.isDirectory()) {
+        throw new Error(`A folder named "${name}" already exists`);
+      }
+      if (existing && !overwrite) {
+        throw new Error(`"${name}" already exists`);
+      }
+      destinationPath = targetPath;
+      uploadedPath = normalizeRelativePath({
+        root,
+        targetPath: path.join(directory.requestedPath, name),
+      });
+      temporaryPath = path.join(directory.resolvedPath, `.paseo-upload-${randomUUID()}.tmp`);
+      handle = await fs.open(temporaryPath, "wx", 0o644);
+      // A replaced file keeps its permissions; a new one gets the creation default.
+      if (existing?.isFile() && process.platform !== "win32") {
+        await handle.chmod(existing.mode & 0o7777);
+      }
+    },
+    async append(bytes) {
+      if (!handle) throw new Error("Upload is not open.");
+      await handle.writeFile(bytes);
+    },
+    async commit() {
+      if (!handle || !destinationPath || !uploadedPath || !temporaryPath) {
+        throw new Error("Upload is not open.");
+      }
+      await handle.sync();
+      const opened = await handle.stat();
+      await closeHandle();
+      const onDisk = await lstatIfPresent(temporaryPath);
+      const isSameFile =
+        onDisk?.isFile() === true && onDisk.dev === opened.dev && onDisk.ino === opened.ino;
+      if (!isSameFile || opened.size !== size) {
+        throw new Error("Uploaded file changed on disk before the upload finished.");
+      }
+      const existing = await lstatIfPresent(destinationPath);
+      if (existing?.isDirectory()) {
+        throw new Error(`A folder named "${name}" already exists`);
+      }
+      if (existing && !overwrite) {
+        throw new Error(`"${name}" already exists`);
+      }
+      await fs.rename(temporaryPath, destinationPath);
+      temporaryPath = null;
+      return uploadedPath;
+    },
+    async discard() {
+      await closeHandle().catch(() => undefined);
+      if (temporaryPath) {
+        await fs.rm(temporaryPath, { force: true });
+        temporaryPath = null;
+      }
+    },
+  };
+}
+
+/**
+ * Resolves a workspace folder, creating it and its missing parents. Every existing ancestor is
+ * resolved through symlinks first, so a link cannot carry new folders outside the workspace.
+ */
+async function ensureScopedDirectory({
+  root,
+  relativePath,
+}: {
+  root: string;
+  relativePath: string;
+}): Promise<ScopedPath> {
+  const workspacePath = expandUserPath(root);
+  const requestedPath = resolvePathFromBase(workspacePath, relativePath);
+  assertWithinWorkspace(workspacePath, requestedPath);
+  const canonicalRoot = await fs.realpath(workspacePath);
+  const ancestor = await resolveNearestExistingPath(requestedPath);
+  assertWithinWorkspace(canonicalRoot, ancestor.canonicalPath);
+  if (!(await fs.stat(ancestor.canonicalPath)).isDirectory()) {
+    throw new Error(`"${path.basename(ancestor.existingPath)}" is not a folder`);
+  }
+
+  let directory = ancestor.canonicalPath;
+  for (const name of ancestor.missingNames) {
+    directory = path.join(directory, name);
+    try {
+      await fs.mkdir(directory);
+    } catch (error) {
+      // A parallel upload into the same new folder may have created it first.
+      if (!isEntryExistsError(error) || !(await fs.lstat(directory)).isDirectory()) {
+        throw isEntryExistsError(error) ? new Error(`"${name}" is not a folder`) : error;
+      }
+    }
+  }
+  return { requestedPath, resolvedPath: directory };
+}
+
+interface NearestExistingPath {
+  existingPath: string;
+  canonicalPath: string;
+  /** Names below `existingPath` that do not exist yet, outermost first. */
+  missingNames: string[];
+}
+
+async function resolveNearestExistingPath(requestedPath: string): Promise<NearestExistingPath> {
+  const missingNames: string[] = [];
+  let existingPath = requestedPath;
+  for (;;) {
+    try {
+      const canonicalPath = await fs.realpath(existingPath);
+      return { existingPath, canonicalPath, missingNames };
+    } catch (error) {
+      const parentPath = path.dirname(existingPath);
+      if (!isMissingEntryError(error) || parentPath === existingPath) throw error;
+      missingNames.unshift(path.basename(existingPath));
+      existingPath = parentPath;
+    }
+  }
+}
+
+async function lstatIfPresent(filePath: string): Promise<Stats | null> {
+  try {
+    return await fs.lstat(filePath);
+  } catch (error) {
+    if (isMissingEntryError(error)) return null;
+    throw error;
+  }
+}
+
 function isEntryExistsError(error: unknown): boolean {
   return (
     typeof error === "object" &&

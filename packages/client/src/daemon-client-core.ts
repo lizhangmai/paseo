@@ -80,6 +80,7 @@ import type {
   CreateAgentRequestMessage,
   CreatePaseoWorktreeRequest,
   FileDownloadTokenResponse,
+  FileEntryUploadResponse,
   FileUploadResponse,
   NetworkTunnelCreateTicketPayload,
   FileExplorerResponse,
@@ -205,6 +206,7 @@ import {
   decodeFileTransferFrame,
   encodeFileTransferFrame,
   FileTransferOpcode,
+  type FileBeginMetadata,
   type FileTransferFrame,
 } from "@getpaseo/protocol/binary-frames/file-transfer-wire";
 import {
@@ -900,6 +902,25 @@ export interface FileUploadInput {
   chunkSize?: number;
 }
 export type FileUploadResult = FileUploadResponse["payload"];
+/** Reads the bytes in `[start, end)` of a file being uploaded. */
+export type FileChunkReader = (start: number, end: number) => Promise<Uint8Array> | Uint8Array;
+export type FileEntryUploadContent =
+  | { kind: "directory" }
+  | { kind: "file"; size: number; readChunk: FileChunkReader };
+export interface FileEntryUploadInput {
+  cwd: string;
+  /** Workspace-relative destination; missing parent folders are created. */
+  path: string;
+  entry: FileEntryUploadContent;
+  /** Replace an existing file at `path`. Folders always merge. */
+  overwrite: boolean;
+  signal?: AbortSignal;
+  /** Bytes of the file sent so far. */
+  onProgress?: (sentBytes: number) => void;
+  requestId?: string;
+  chunkSize?: number;
+}
+export type FileEntryUploadResult = FileEntryUploadResponse["payload"];
 type FileDownloadTokenPayload = FileDownloadTokenResponse["payload"];
 type ListProviderFeaturesPayload = ListProviderFeaturesResponseMessage["payload"];
 export type ListProviderControlsPayload = ProviderControlsListResponseMessage["payload"];
@@ -6639,16 +6660,29 @@ export class DaemonClientCore {
   }
 
   private async streamUploadFileChunks(params: {
-    bytes: Uint8Array;
+    size: number;
+    readChunk: FileChunkReader;
     chunkSize: number;
     requestId: string;
     uploadTransport: DaemonTransport | null;
     isSettled: () => boolean;
-    responsePromise: Promise<FileUploadResult>;
+    responsePromise: Promise<unknown>;
     sendFrame: (frame: Uint8Array) => Promise<unknown>;
+    signal?: AbortSignal;
+    onProgress?: (sentBytes: number) => void;
   }): Promise<boolean> {
-    const { bytes, chunkSize, requestId, uploadTransport, isSettled, responsePromise, sendFrame } =
-      params;
+    const {
+      size,
+      readChunk,
+      chunkSize,
+      requestId,
+      uploadTransport,
+      isSettled,
+      responsePromise,
+      sendFrame,
+      signal,
+      onProgress,
+    } = params;
     const unpaced = uploadTransport?.supportsDrain === false;
     // On transports without bufferedAmount backpressure (React Native / Android OkHttp),
     // confirm a 1 MiB window has drained via a correlated session ping/pong before queuing
@@ -6656,14 +6690,17 @@ export class DaemonClientCore {
     const unpacedFlushWindowBytes = 1024 * 1024;
     let unpacedBytesSinceFlush = 0;
 
-    for (let offset = 0; offset < bytes.byteLength; offset += chunkSize) {
+    for (let offset = 0; offset < size; offset += chunkSize) {
       // Native WebSocket.send encodes binary synchronously. Let rendering and
       // incoming messages run between bounded pieces on every platform.
       await new Promise<void>((resolve) => setTimeout(resolve, 0));
       if (isSettled()) return true;
+      // An aborted upload ends here; the daemon discards the bytes it has.
+      if (signal?.aborted) return false;
       this.assertUploadTransportConnected(uploadTransport);
-      const chunkEnd = Math.min(offset + chunkSize, bytes.byteLength);
-      const chunk = bytes.subarray(offset, chunkEnd);
+      const chunkEnd = Math.min(offset + chunkSize, size);
+      const chunk = await readChunk(offset, chunkEnd);
+      if (isSettled()) return true;
       await sendFrame(
         encodeFileTransferFrame({
           opcode: FileTransferOpcode.FileChunk,
@@ -6671,9 +6708,10 @@ export class DaemonClientCore {
           payload: chunk,
         }),
       );
+      onProgress?.(chunkEnd);
       if (!unpaced) continue;
       unpacedBytesSinceFlush += chunk.byteLength;
-      if (unpacedBytesSinceFlush < unpacedFlushWindowBytes || chunkEnd >= bytes.byteLength) {
+      if (unpacedBytesSinceFlush < unpacedFlushWindowBytes || chunkEnd >= size) {
         continue;
       }
       unpacedBytesSinceFlush = 0;
@@ -6688,30 +6726,31 @@ export class DaemonClientCore {
     return false;
   }
 
-  async uploadFile(input: FileUploadInput): Promise<FileUploadResult> {
-    const bytes = asUint8Array(input.bytes);
-    if (!bytes) {
-      throw new Error("File bytes are required.");
-    }
+  /**
+   * Sends a request whose file bytes follow in FileBegin, FileChunk, and FileEnd frames, and
+   * resolves with the daemon's response to it.
+   */
+  private async transferFile<TResponseType extends CorrelatedResponseType>(params: {
+    requestId: string;
+    message: SessionInboundMessage;
+    responseType: TResponseType;
+    metadata: FileBeginMetadata;
+    readChunk: FileChunkReader;
+    chunkSize: number;
+    signal?: AbortSignal;
+    onProgress?: (sentBytes: number) => void;
+  }): Promise<CorrelatedResponsePayload<TResponseType>> {
+    const { requestId } = params;
     // The file frames bypass the send queue, so start only on an open connection.
     await this.whenConnected();
     const uploadTransport = this.transport;
-    const resolvedRequestId = this.createRequestId(input.requestId);
-    const modifiedAt = input.modifiedAt ?? new Date().toISOString();
     // Do not start the 60s RPC deadline while chunks are still streaming; slow uplinks can
     // legitimately take longer than 60s to finish sending all chunks. The response deadline
     // starts once FileEnd is sent.
     const responsePromise = this.sendCorrelatedRequest({
-      requestId: resolvedRequestId,
-      message: {
-        type: "file.upload.request",
-        fileName: input.fileName,
-        mimeType: input.mimeType,
-        size: bytes.byteLength,
-        modifiedAt,
-        requestId: resolvedRequestId,
-      },
-      responseType: "file.upload.response",
+      requestId,
+      message: params.message,
+      responseType: params.responseType,
       timeout: 0,
       options: { skipQueue: true },
     });
@@ -6733,38 +6772,35 @@ export class DaemonClientCore {
       await sendFrame(
         encodeFileTransferFrame({
           opcode: FileTransferOpcode.FileBegin,
-          requestId: resolvedRequestId,
-          metadata: {
-            mime: input.mimeType,
-            size: bytes.byteLength,
-            encoding: "binary",
-            modifiedAt,
-            fileName: input.fileName,
-          },
+          requestId,
+          metadata: params.metadata,
         }),
       );
 
       if (settled) return await responsePromise;
       const settledDuringChunks = await this.streamUploadFileChunks({
-        bytes,
-        chunkSize: input.chunkSize ?? 128 * 1024,
-        requestId: resolvedRequestId,
+        size: params.metadata.size,
+        readChunk: params.readChunk,
+        chunkSize: params.chunkSize,
+        requestId,
         uploadTransport,
         isSettled: () => settled,
         responsePromise,
         sendFrame,
+        signal: params.signal,
+        onProgress: params.onProgress,
       });
       if (settledDuringChunks) return await responsePromise;
 
       await sendFrame(
         encodeFileTransferFrame({
           opcode: FileTransferOpcode.FileEnd,
-          requestId: resolvedRequestId,
+          requestId,
         }),
       );
     } catch (error) {
       this.rejectWaitersForRequestId(
-        resolvedRequestId,
+        requestId,
         error instanceof Error ? error : new Error(String(error)),
       );
       throw error;
@@ -6774,16 +6810,86 @@ export class DaemonClientCore {
     let responseDeadline: ReturnType<typeof setTimeout> | null = null;
     try {
       const timeoutError = new DaemonConnectionError(
-        `No response to file.upload.request after ${DEFAULT_SESSION_RPC_TIMEOUT_MS}ms`,
+        `No response to ${params.message.type} after ${DEFAULT_SESSION_RPC_TIMEOUT_MS}ms`,
         "DAEMON_REQUEST_TIMEOUT",
       );
       responseDeadline = setTimeout(() => {
-        this.rejectWaitersForRequestId(resolvedRequestId, timeoutError);
+        this.rejectWaitersForRequestId(requestId, timeoutError);
       }, DEFAULT_SESSION_RPC_TIMEOUT_MS);
       return await responsePromise;
     } finally {
       if (responseDeadline !== null) clearTimeout(responseDeadline);
     }
+  }
+
+  async uploadFile(input: FileUploadInput): Promise<FileUploadResult> {
+    const bytes = asUint8Array(input.bytes);
+    if (!bytes) {
+      throw new Error("File bytes are required.");
+    }
+    const requestId = this.createRequestId(input.requestId);
+    const modifiedAt = input.modifiedAt ?? new Date().toISOString();
+    return this.transferFile({
+      requestId,
+      message: {
+        type: "file.upload.request",
+        fileName: input.fileName,
+        mimeType: input.mimeType,
+        size: bytes.byteLength,
+        modifiedAt,
+        requestId,
+      },
+      responseType: "file.upload.response",
+      metadata: {
+        mime: input.mimeType,
+        size: bytes.byteLength,
+        encoding: "binary",
+        modifiedAt,
+        fileName: input.fileName,
+      },
+      readChunk: (start, end) => bytes.subarray(start, end),
+      chunkSize: input.chunkSize ?? 128 * 1024,
+    });
+  }
+
+  /**
+   * Puts a file or folder into a workspace at `path`. Requires
+   * `server_info.features.fsEntryUpload`. Aborting `signal` while a file streams ends the
+   * upload early; the daemon then keeps nothing and answers with an error.
+   */
+  async uploadFileEntry(input: FileEntryUploadInput): Promise<FileEntryUploadResult> {
+    const requestId = this.createRequestId(input.requestId);
+    const size = input.entry.kind === "file" ? input.entry.size : 0;
+    const message = {
+      type: "fs.entry.upload.request",
+      cwd: input.cwd,
+      path: input.path,
+      kind: input.entry.kind,
+      size,
+      overwrite: input.overwrite,
+      requestId,
+    } as const;
+    if (input.entry.kind === "directory") {
+      return this.sendNamespacedCorrelatedSessionRequest<"fs.entry.upload.response">({
+        requestId,
+        message,
+      });
+    }
+    return this.transferFile({
+      requestId,
+      message,
+      responseType: "fs.entry.upload.response",
+      metadata: {
+        mime: "application/octet-stream",
+        size,
+        encoding: "binary",
+        modifiedAt: new Date().toISOString(),
+      },
+      readChunk: input.entry.readChunk,
+      chunkSize: input.chunkSize ?? 256 * 1024,
+      signal: input.signal,
+      onProgress: input.onProgress,
+    });
   }
 
   async requestDownloadToken(
