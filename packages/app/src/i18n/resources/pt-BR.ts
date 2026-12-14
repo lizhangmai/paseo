@@ -719,6 +719,27 @@ export const ptBR: TranslationResources = {
         filePlaceholder: "Nome do arquivo",
         folderPlaceholder: "Nome da pasta",
       },
+      upload: {
+        progress: "Enviando {{completed}} de {{total}} · {{percent}}%",
+        cancel: "Cancelar envio",
+        dismiss: "Dispensar",
+        failed: "Falha no envio",
+        failedSummary: "Não foi possível enviar {{failed}} de {{total}} itens",
+        updateHost: "Atualize o host para enviar arquivos",
+        alreadyUploading: "Aguarde o envio atual terminar",
+        readFailed: "Não foi possível ler os arquivos soltos",
+        conflict: {
+          title: "Substituir itens existentes?",
+          messageOne:
+            'Já existe um arquivo ou pasta chamado "{{name}}" na pasta de destino. Deseja substituí-lo?',
+          messageMany:
+            "Estes {{total}} arquivos ou pastas já existem na pasta de destino. Deseja substituí-los?\n\n{{names}}",
+          detail:
+            "Arquivos com o mesmo nome são substituídos e as pastas são mescladas. Isso não pode ser desfeito.",
+          replace: "Substituir",
+          skip: "Ignorar",
+        },
+      },
     },
     setup: {
       updateHost: "Atualize o host para ver os detalhes da configuração do espaço de trabalho",

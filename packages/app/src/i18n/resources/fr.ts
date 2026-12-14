@@ -720,6 +720,27 @@ export const fr: TranslationResources = {
         filePlaceholder: "Nom du fichier",
         folderPlaceholder: "Nom du dossier",
       },
+      upload: {
+        progress: "Envoi de {{completed}} sur {{total}} · {{percent}} %",
+        cancel: "Annuler l’envoi",
+        dismiss: "Ignorer",
+        failed: "Échec de l’envoi",
+        failedSummary: "{{failed}} élément(s) sur {{total}} n’ont pas pu être envoyés",
+        updateHost: "Mettez à jour l’hôte pour envoyer des fichiers",
+        alreadyUploading: "Attendez la fin de l’envoi en cours",
+        readFailed: "Impossible de lire les fichiers déposés",
+        conflict: {
+          title: "Remplacer les éléments existants ?",
+          messageOne:
+            "Un fichier ou dossier nommé « {{name}} » existe déjà dans le dossier de destination. Voulez-vous le remplacer ?",
+          messageMany:
+            "Ces {{total}} fichiers ou dossiers existent déjà dans le dossier de destination. Voulez-vous les remplacer ?\n\n{{names}}",
+          detail:
+            "Les fichiers portant le même nom sont écrasés et les dossiers sont fusionnés. Cette action est irréversible.",
+          replace: "Remplacer",
+          skip: "Ignorer",
+        },
+      },
     },
     setup: {
       updateHost:

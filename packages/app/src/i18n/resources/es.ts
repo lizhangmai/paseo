@@ -720,6 +720,27 @@ export const es: TranslationResources = {
         filePlaceholder: "Nombre del archivo",
         folderPlaceholder: "Nombre de la carpeta",
       },
+      upload: {
+        progress: "Subiendo {{completed}} de {{total}} · {{percent}}%",
+        cancel: "Cancelar subida",
+        dismiss: "Descartar",
+        failed: "Error al subir",
+        failedSummary: "No se pudieron subir {{failed}} de {{total}} elementos",
+        updateHost: "Actualiza el host para subir archivos",
+        alreadyUploading: "Espera a que termine la subida actual",
+        readFailed: "No se pudieron leer los archivos soltados",
+        conflict: {
+          title: "¿Reemplazar los elementos existentes?",
+          messageOne:
+            'Ya existe un archivo o carpeta llamado "{{name}}" en la carpeta de destino. ¿Quieres reemplazarlo?',
+          messageMany:
+            "Estos {{total}} archivos o carpetas ya existen en la carpeta de destino. ¿Quieres reemplazarlos?\n\n{{names}}",
+          detail:
+            "Los archivos con el mismo nombre se sobrescriben y las carpetas se combinan. No se puede deshacer.",
+          replace: "Reemplazar",
+          skip: "Omitir",
+        },
+      },
     },
     setup: {
       updateHost: "Actualiza el host para ver los detalles de configuración del espacio de trabajo",

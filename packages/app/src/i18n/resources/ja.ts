@@ -720,6 +720,27 @@ export const ja: TranslationResources = {
         filePlaceholder: "ファイル名",
         folderPlaceholder: "フォルダ名",
       },
+      upload: {
+        progress: "{{total}} 件中 {{completed}} 件をアップロード中 · {{percent}}%",
+        cancel: "アップロードをキャンセル",
+        dismiss: "閉じる",
+        failed: "アップロードに失敗しました",
+        failedSummary: "{{total}} 件中 {{failed}} 件をアップロードできませんでした",
+        updateHost: "ファイルをアップロードするにはホストを更新してください",
+        alreadyUploading: "現在のアップロードが終わるまでお待ちください",
+        readFailed: "ドロップされたファイルを読み取れませんでした",
+        conflict: {
+          title: "既存の項目を置き換えますか？",
+          messageOne:
+            "「{{name}}」という名前のファイルまたはフォルダは移動先フォルダに既に存在します。置き換えますか？",
+          messageMany:
+            "次の {{total}} 個のファイルまたはフォルダは移動先フォルダに既に存在します。置き換えますか？\n\n{{names}}",
+          detail:
+            "同じ名前のファイルは上書きされ、フォルダは統合されます。この操作は元に戻せません。",
+          replace: "置き換え",
+          skip: "スキップ",
+        },
+      },
     },
     setup: {
       updateHost: "ワークスペースのセットアップ詳細を表示するにはホストを更新してください",

@@ -715,6 +715,25 @@ export const ko: TranslationResources = {
         filePlaceholder: "파일 이름",
         folderPlaceholder: "폴더 이름",
       },
+      upload: {
+        progress: "{{total}}개 중 {{completed}}개 업로드 중 · {{percent}}%",
+        cancel: "업로드 취소",
+        dismiss: "닫기",
+        failed: "업로드 실패",
+        failedSummary: "{{total}}개 중 {{failed}}개를 업로드하지 못했습니다",
+        updateHost: "파일을 업로드하려면 호스트를 업데이트하세요",
+        alreadyUploading: "현재 업로드가 끝날 때까지 기다려 주세요",
+        readFailed: "드롭한 파일을 읽을 수 없습니다",
+        conflict: {
+          title: "기존 항목을 바꾸시겠습니까?",
+          messageOne: '대상 폴더에 "{{name}}" 파일 또는 폴더가 이미 있습니다. 바꾸시겠습니까?',
+          messageMany:
+            "다음 {{total}}개의 파일 또는 폴더가 대상 폴더에 이미 있습니다. 바꾸시겠습니까?\n\n{{names}}",
+          detail: "이름이 같은 파일은 덮어쓰고 폴더는 병합합니다. 이 작업은 되돌릴 수 없습니다.",
+          replace: "바꾸기",
+          skip: "건너뛰기",
+        },
+      },
     },
     setup: {
       updateHost: "작업 공간 설정 세부 정보를 보려면 호스트를 업데이트하세요",

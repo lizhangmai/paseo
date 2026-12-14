@@ -4,6 +4,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -742,6 +743,252 @@ describe("WorkspaceFilesSession", () => {
   });
 });
 
+describe("WorkspaceFilesSession entry uploads", () => {
+  interface UploadEntryInput {
+    cwd: string;
+    path: string;
+    kind?: "file" | "directory";
+    content?: string;
+    /** Bytes actually sent, when they differ from `content` (an upload cancelled early). */
+    sentContent?: string;
+    overwrite?: boolean;
+  }
+
+  /** Folders and refusals answer on the session; files answer on the request's operation. */
+  async function uploadEntry(
+    { subsystem, emitted }: ReturnType<typeof makeSubsystem>,
+    input: UploadEntryInput,
+  ) {
+    emitted.length = 0;
+    const source = {};
+    const ownership = new SessionDelivery((_source, message) => {
+      emitted.push(message);
+    });
+    ownership.attach(source, true);
+    const kind = input.kind ?? "file";
+    const bytes = new TextEncoder().encode(input.content ?? "");
+    const request = {
+      type: "fs.entry.upload.request",
+      cwd: input.cwd,
+      path: input.path,
+      kind,
+      size: bytes.byteLength,
+      overwrite: input.overwrite ?? false,
+      requestId: "req-entry-upload",
+    } as const;
+    await ownership.request(source, request, async () =>
+      subsystem.handleFileEntryUploadRequest(request, ownership),
+    );
+    if (kind === "file") {
+      await subsystem.handleFileTransferFrame(
+        uploadFrame({
+          opcode: FileTransferOpcode.FileBegin,
+          requestId: request.requestId,
+          metadata: {
+            mime: "application/octet-stream",
+            size: bytes.byteLength,
+            encoding: "binary",
+            modifiedAt: "2026-12-14T00:00:00.000Z",
+          },
+        }),
+        source,
+      );
+      const sent = new TextEncoder().encode(input.sentContent ?? input.content ?? "");
+      if (sent.byteLength > 0) {
+        await subsystem.handleFileTransferFrame(
+          uploadFrame({
+            opcode: FileTransferOpcode.FileChunk,
+            requestId: request.requestId,
+            payload: sent,
+          }),
+          source,
+        );
+      }
+      await subsystem.handleFileTransferFrame(
+        uploadFrame({ opcode: FileTransferOpcode.FileEnd, requestId: request.requestId }),
+        source,
+      );
+    }
+    await ownership.close();
+    const responses = emitted.filter((message) => message.type === "fs.entry.upload.response");
+    expect(responses).toHaveLength(1);
+    const response = responses[0];
+    if (response?.type !== "fs.entry.upload.response") throw new Error("expected a response");
+    return response.payload;
+  }
+
+  function leftovers(directory: string): string[] {
+    return readdirSync(directory).filter((name) => name.startsWith(".paseo-upload-"));
+  }
+
+  test("writes a file into folders it creates", async () => {
+    const cwd = makeDir("workspace-files-upload-");
+    const session = makeSubsystem();
+
+    const payload = await uploadEntry(session, {
+      cwd,
+      path: "assets/icons/logo.svg",
+      content: "<svg />",
+    });
+
+    expect(payload).toEqual({
+      cwd,
+      path: "assets/icons/logo.svg",
+      uploadedPath: "assets/icons/logo.svg",
+      success: true,
+      error: null,
+      requestId: "req-entry-upload",
+    });
+    expect(readFileSync(join(cwd, "assets", "icons", "logo.svg"), "utf8")).toBe("<svg />");
+    expect(leftovers(join(cwd, "assets", "icons"))).toEqual([]);
+  });
+
+  test("writes an empty file", async () => {
+    const cwd = makeDir("workspace-files-upload-empty-");
+    const session = makeSubsystem();
+
+    const payload = await uploadEntry(session, { cwd, path: ".gitkeep", content: "" });
+
+    expect(payload.success).toBe(true);
+    expect(readFileSync(join(cwd, ".gitkeep"), "utf8")).toBe("");
+  });
+
+  test("keeps an existing file unless the upload replaces it", async () => {
+    const cwd = makeDir("workspace-files-upload-conflict-");
+    writeFileSync(join(cwd, "notes.txt"), "original");
+    const session = makeSubsystem();
+
+    const kept = await uploadEntry(session, { cwd, path: "notes.txt", content: "new" });
+    expect(kept).toMatchObject({
+      uploadedPath: null,
+      success: false,
+      error: '"notes.txt" already exists',
+    });
+    expect(readFileSync(join(cwd, "notes.txt"), "utf8")).toBe("original");
+
+    const replaced = await uploadEntry(session, {
+      cwd,
+      path: "notes.txt",
+      content: "new",
+      overwrite: true,
+    });
+    expect(replaced).toMatchObject({ uploadedPath: "notes.txt", success: true, error: null });
+    expect(readFileSync(join(cwd, "notes.txt"), "utf8")).toBe("new");
+    expect(leftovers(cwd)).toEqual([]);
+  });
+
+  test("never replaces a folder with a file", async () => {
+    const cwd = makeDir("workspace-files-upload-folder-conflict-");
+    mkdirSync(join(cwd, "src"));
+    writeFileSync(join(cwd, "src", "index.ts"), "export {};");
+    const session = makeSubsystem();
+
+    const payload = await uploadEntry(session, {
+      cwd,
+      path: "src",
+      content: "file",
+      overwrite: true,
+    });
+
+    expect(payload).toMatchObject({
+      success: false,
+      error: 'A folder named "src" already exists',
+    });
+    expect(readFileSync(join(cwd, "src", "index.ts"), "utf8")).toBe("export {};");
+  });
+
+  test("an upload that ends early leaves nothing behind", async () => {
+    const cwd = makeDir("workspace-files-upload-cancel-");
+    const session = makeSubsystem();
+
+    const payload = await uploadEntry(session, {
+      cwd,
+      path: "big.bin",
+      content: "0123456789",
+      sentContent: "0123",
+    });
+
+    expect(payload).toMatchObject({
+      success: false,
+      error: "Upload size mismatch: expected 10, received 4.",
+    });
+    expect(existsSync(join(cwd, "big.bin"))).toBe(false);
+    expect(leftovers(cwd)).toEqual([]);
+  });
+
+  test("creates a folder and merges into one that exists", async () => {
+    const cwd = makeDir("workspace-files-upload-dir-");
+    mkdirSync(join(cwd, "docs"));
+    writeFileSync(join(cwd, "docs", "readme.md"), "# Docs");
+    const session = makeSubsystem();
+
+    const created = await uploadEntry(session, {
+      cwd,
+      path: "docs/guides/empty",
+      kind: "directory",
+    });
+    const merged = await uploadEntry(session, { cwd, path: "docs", kind: "directory" });
+
+    expect(created).toMatchObject({ uploadedPath: "docs/guides/empty", success: true });
+    expect(merged).toMatchObject({ uploadedPath: "docs", success: true });
+    expect(readdirSync(join(cwd, "docs")).sort()).toEqual(["guides", "readme.md"]);
+  });
+
+  test("refuses a folder where a file exists", async () => {
+    const cwd = makeDir("workspace-files-upload-dir-conflict-");
+    writeFileSync(join(cwd, "notes"), "a file");
+    const session = makeSubsystem();
+
+    const payload = await uploadEntry(session, { cwd, path: "notes/today.md", content: "x" });
+
+    expect(payload).toMatchObject({ success: false, error: '"notes" is not a folder' });
+    expect(readFileSync(join(cwd, "notes"), "utf8")).toBe("a file");
+  });
+
+  test("reports workspace-relative paths when the workspace is opened through a symlink", async () => {
+    const real = makeDir("workspace-files-upload-real-");
+    const links = makeDir("workspace-files-upload-links-");
+    const cwd = join(links, "workspace");
+    symlinkSync(real, cwd);
+    const session = makeSubsystem();
+
+    const file = await uploadEntry(session, { cwd, path: "src/new.ts", content: "x" });
+    const folder = await uploadEntry(session, { cwd, path: "empty", kind: "directory" });
+
+    expect(file).toMatchObject({ uploadedPath: "src/new.ts", success: true });
+    expect(folder).toMatchObject({ uploadedPath: "empty", success: true });
+    expect(readFileSync(join(real, "src", "new.ts"), "utf8")).toBe("x");
+  });
+
+  test("refuses to write outside the workspace", async () => {
+    const cwd = makeDir("workspace-files-upload-escape-");
+    const outside = makeDir("workspace-files-upload-outside-");
+    symlinkSync(outside, join(cwd, "linked"));
+    const session = makeSubsystem();
+
+    const throughLink = await uploadEntry(session, {
+      cwd,
+      path: "linked/new/file.txt",
+      content: "escaped",
+    });
+    const throughParent = await uploadEntry(session, {
+      cwd,
+      path: "../escaped.txt",
+      content: "escaped",
+    });
+
+    expect(throughLink).toMatchObject({
+      success: false,
+      error: "Access outside of workspace is not allowed",
+    });
+    expect(throughParent).toMatchObject({
+      success: false,
+      error: "Access outside of workspace is not allowed",
+    });
+    expect(readdirSync(outside)).toEqual([]);
+  });
+});
+
 describe("WorkspaceFilesSession daemon state", () => {
   const DENIED = "Access to Paseo daemon state is not allowed";
 
@@ -966,6 +1213,27 @@ describe("WorkspaceFilesSession daemon state", () => {
       path: "home-link/daemon-keypair.json",
       requestId: "req-delete",
     });
+    const uploadOwnership = new SessionDelivery(() => {});
+    const uploadSource = {};
+    uploadOwnership.attach(uploadSource, true);
+    for (const [path, kind] of [
+      ["home-link/planted.json", "file"],
+      ["home-link/planted", "directory"],
+    ] as const) {
+      const request = {
+        type: "fs.entry.upload.request",
+        cwd: machine.project,
+        path,
+        kind,
+        size: 0,
+        overwrite: true,
+        requestId: `req-upload-${kind}`,
+      } as const;
+      await uploadOwnership.request(uploadSource, request, async () =>
+        subsystem.handleFileEntryUploadRequest(request, uploadOwnership),
+      );
+    }
+    await uploadOwnership.close();
 
     expect(emitted).toMatchObject([
       { type: "fs.file.write.response", payload: { result: { status: "error", error: DENIED } } },
@@ -973,7 +1241,10 @@ describe("WorkspaceFilesSession daemon state", () => {
       { type: "fs.entry.rename.response", payload: { success: false, error: DENIED } },
       { type: "fs.entry.duplicate.response", payload: { success: false, error: DENIED } },
       { type: "fs.entry.delete.response", payload: { success: false, error: DENIED } },
+      { type: "fs.entry.upload.response", payload: { success: false, error: DENIED } },
+      { type: "fs.entry.upload.response", payload: { success: false, error: DENIED } },
     ]);
+    expect(existsSync(join(machine.home, "planted"))).toBe(false);
     expect(readFileSync(join(machine.home, "config.json"), "utf8")).toBe("{}");
     expect(existsSync(join(machine.home, "planted.json"))).toBe(false);
     expect(existsSync(join(machine.home, "local-credential"))).toBe(true);

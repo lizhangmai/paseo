@@ -722,6 +722,25 @@ export const ar: TranslationResources = {
         filePlaceholder: "اسم الملف",
         folderPlaceholder: "اسم المجلد",
       },
+      upload: {
+        progress: "جارٍ رفع {{completed}} من {{total}} · {{percent}}%",
+        cancel: "إلغاء الرفع",
+        dismiss: "إغلاق",
+        failed: "فشل الرفع",
+        failedSummary: "تعذّر رفع {{failed}} من {{total}} عنصر",
+        updateHost: "حدّث المضيف لرفع الملفات",
+        alreadyUploading: "انتظر حتى ينتهي الرفع الحالي",
+        readFailed: "تعذّرت قراءة الملفات المُفلتة",
+        conflict: {
+          title: "استبدال العناصر الموجودة؟",
+          messageOne: 'يوجد ملف أو مجلد باسم "{{name}}" في مجلد الوجهة. هل تريد استبداله؟',
+          messageMany:
+            "هذه الملفات أو المجلدات ({{total}}) موجودة بالفعل في مجلد الوجهة. هل تريد استبدالها؟\n\n{{names}}",
+          detail: "تُستبدل الملفات التي تحمل الاسم نفسه وتُدمج المجلدات. لا يمكن التراجع عن ذلك.",
+          replace: "استبدال",
+          skip: "تخطي",
+        },
+      },
     },
     setup: {
       updateHost: "حدّث المضيف لعرض تفاصيل إعداد مساحة العمل",

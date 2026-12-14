@@ -3740,6 +3740,21 @@ export const FileEntryDeleteRequestSchema = z.object({
   requestId: z.string(),
 });
 
+// Puts one file or folder from the client into the workspace at `path`, creating missing parent
+// folders. A file's bytes follow in FileBegin, FileChunk, and FileEnd binary frames that carry
+// this requestId; ending early with fewer than `size` bytes cancels it. A folder sends no frames
+// and merges into an existing folder of the same name.
+export const FileEntryUploadRequestSchema = z.object({
+  type: z.literal("fs.entry.upload.request"),
+  cwd: z.string(),
+  path: z.string(),
+  kind: z.enum(["file", "directory"]),
+  size: z.number().int().nonnegative(),
+  // Replace an existing file at `path`. Without it, an existing file fails the upload.
+  overwrite: z.boolean(),
+  requestId: z.string(),
+});
+
 export const ProjectIconRequestSchema = z.object({
   type: z.literal("project_icon_request"),
   cwd: z.string(),
@@ -4479,6 +4494,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   FileEntryRenameRequestSchema,
   FileEntryDuplicateRequestSchema,
   FileEntryDeleteRequestSchema,
+  FileEntryUploadRequestSchema,
   ProjectIconRequestSchema,
   ProjectIconGetRequestSchema,
   FileDownloadTokenRequestSchema,
@@ -5009,6 +5025,8 @@ export const ServerInfoStatusPayloadSchema = z
         fsEntryOps: z.boolean().optional(),
         // COMPAT(fsEntryDuplicate): added in v0.3.0, remove gate after 2027-02-09.
         fsEntryDuplicate: z.boolean().optional(),
+        // COMPAT(fsEntryUpload): added in v0.22.0, remove gate after 2027-06-14.
+        fsEntryUpload: z.boolean().optional(),
         // COMPAT(checkoutDiscardChanges): added in v0.3.0, remove gate after 2027-02-08.
         checkoutDiscardChanges: z.boolean().optional(),
         checkoutDiffAll: z.boolean().optional(),
@@ -7746,6 +7764,18 @@ export const FileEntryDeleteResponseSchema = z.object({
   }),
 });
 
+export const FileEntryUploadResponseSchema = z.object({
+  type: z.literal("fs.entry.upload.response"),
+  payload: z.object({
+    cwd: z.string(),
+    path: z.string(),
+    uploadedPath: z.string().nullable(),
+    success: z.boolean(),
+    error: z.string().nullable(),
+    requestId: z.string(),
+  }),
+});
+
 export const FileUpdateSchema = z.object({
   type: z.literal("fs.file.update"),
   payload: z.object({
@@ -9079,6 +9109,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   FileEntryRenameResponseSchema,
   FileEntryDuplicateResponseSchema,
   FileEntryDeleteResponseSchema,
+  FileEntryUploadResponseSchema,
   FileUpdateSchema,
   ProjectIconResponseSchema,
   ProjectIconGetResponseSchema,
@@ -9609,6 +9640,8 @@ export type FileEntryDuplicateRequest = z.infer<typeof FileEntryDuplicateRequest
 export type FileEntryDuplicateResponse = z.infer<typeof FileEntryDuplicateResponseSchema>;
 export type FileEntryDeleteRequest = z.infer<typeof FileEntryDeleteRequestSchema>;
 export type FileEntryDeleteResponse = z.infer<typeof FileEntryDeleteResponseSchema>;
+export type FileEntryUploadRequest = z.infer<typeof FileEntryUploadRequestSchema>;
+export type FileEntryUploadResponse = z.infer<typeof FileEntryUploadResponseSchema>;
 export type FileWriteResult = z.infer<typeof FileWriteResultSchema>;
 export type FileUpdate = z.infer<typeof FileUpdateSchema>;
 export type ProjectIconRequest = z.infer<typeof ProjectIconRequestSchema>;
