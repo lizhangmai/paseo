@@ -506,6 +506,7 @@ export function FileExplorerPane({
   const isCompact = useIsCompactFormFactor();
 
   const normalizedWorkspaceRoot = useMemo(() => workspaceRoot.trim(), [workspaceRoot]);
+  const workspaceStateKey = workspace.key;
   const hasWorkspaceScope = normalizedWorkspaceRoot.length > 0;
   const explorerState = useSessionStore((state) =>
     state.sessions[serverId]?.fileExplorer.get(workspace.key),
