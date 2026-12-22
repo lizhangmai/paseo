@@ -652,6 +652,8 @@ export const fr: TranslationResources = {
       copyRelativePath: "Copier le chemin relatif",
       revealIn: "Afficher dans {{target}}",
       download: "Télécharger",
+      uploadFiles: "Téléverser des fichiers…",
+      uploadFolder: "Téléverser un dossier…",
       addToChat: "Ajouter à la conversation",
       moreActions: "Plus d’actions",
       newFile: "Nouveau fichier",

@@ -85,6 +85,25 @@ test("uploads a file dropped on a folder into that folder and opens it", async (
   await expect(page.getByTestId("files-upload-status")).toBeHidden();
 });
 
+test("uploads selected files from a folder context menu", async ({ page }) => {
+  await gotoWorkspace(page, workspace.workspaceId);
+  await openFileExplorer(page);
+
+  await treeEntry(page, "assets").click({ button: "right" });
+  const chooser = page.waitForEvent("filechooser");
+  await page.getByText("Upload files…", { exact: true }).click();
+  await (
+    await chooser
+  ).setFiles([
+    { name: "picked.txt", mimeType: "text/plain", buffer: Buffer.from("picked\n") },
+    { name: "second.txt", mimeType: "text/plain", buffer: Buffer.from("second\n") },
+  ]);
+
+  await expect.poll(() => readWorkspaceFile("assets/picked.txt")).toBe("picked\n");
+  await expect.poll(() => readWorkspaceFile("assets/second.txt")).toBe("second\n");
+  await expect(page.getByTestId("files-upload-status")).toBeHidden();
+});
+
 test("drops beside a file and at the root of the empty area", async ({ page }) => {
   await gotoWorkspace(page, workspace.workspaceId);
   await openFileExplorer(page);

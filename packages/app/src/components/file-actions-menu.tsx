@@ -5,6 +5,7 @@ import ArrowRightToLine from "lucide-react-native/icons/arrow-right-to-line";
 import Copy from "lucide-react-native/icons/copy";
 import CopyPlus from "lucide-react-native/icons/copy-plus";
 import Download from "lucide-react-native/icons/download";
+import FolderUp from "lucide-react-native/icons/folder-up";
 import ExternalLink from "lucide-react-native/icons/external-link";
 import FilePlus from "lucide-react-native/icons/file-plus";
 import FileText from "lucide-react-native/icons/file-text";
@@ -16,6 +17,7 @@ import MessageSquarePlus from "lucide-react-native/icons/message-square-plus";
 import Pencil from "lucide-react-native/icons/pencil";
 import Trash2 from "lucide-react-native/icons/trash";
 import Undo2 from "lucide-react-native/icons/undo-2";
+import Upload from "lucide-react-native/icons/upload";
 import { useTranslation } from "react-i18next";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import {
@@ -61,6 +63,8 @@ interface FileActionsContextMenuContentProps {
   onReveal?: () => void;
   revealTargetName?: string;
   onDownload?: () => void;
+  onUploadFiles?: () => void;
+  onUploadFolder?: () => void;
   onAddToChat?: () => void;
   onNewFile?: () => void;
   onNewFolder?: () => void;
@@ -89,6 +93,8 @@ export function FileActionsContextMenuContent({
   onReveal,
   revealTargetName,
   onDownload,
+  onUploadFiles,
+  onUploadFolder,
   onAddToChat,
   onNewFile,
   onNewFolder,
@@ -201,6 +207,18 @@ export function FileActionsContextMenuContent({
             onSelect: onDownload,
           }
         : null,
+      optionalFileAction(true, onUploadFiles, {
+        key: "upload-files",
+        group: "reference",
+        label: t("workspace.fileActions.uploadFiles"),
+        icon: Upload,
+      }),
+      optionalFileAction(true, onUploadFolder, {
+        key: "upload-folder",
+        group: "reference",
+        label: t("workspace.fileActions.uploadFolder"),
+        icon: FolderUp,
+      }),
       availableFile && onAddToChat
         ? {
             key: "add-to-chat",
@@ -265,6 +283,8 @@ export function FileActionsContextMenuContent({
     onCopyRelativePath,
     onDelete,
     onDownload,
+    onUploadFiles,
+    onUploadFolder,
     onDuplicate,
     onNewFile,
     onNewFolder,

@@ -114,6 +114,7 @@ import { dropRowDataSet, isInDropDirectory } from "@/file-explorer/upload/drop-t
 import { UploadStatusBar } from "@/file-explorer/upload/upload-status-bar";
 import { useExplorerFileDrop } from "@/file-explorer/upload/use-explorer-file-drop";
 import { useExplorerUpload } from "@/file-explorer/upload/use-explorer-upload";
+import { pickUploadEntries } from "@/file-explorer/upload/pick-upload-entries";
 
 const SORT_OPTIONS: { value: SortOption }[] = [
   { value: "name" },
@@ -150,6 +151,8 @@ interface EntryRowActions {
   onRevealEntry?: (entry: ExplorerEntryRef) => void;
   revealTargetName?: string;
   onDownloadEntry: (entry: ExplorerEntryRef) => void;
+  onUploadFiles?: (directory: string) => void;
+  onUploadFolder?: (directory: string) => void;
   onAddToChat?: (path: string) => void;
   onOpenFileToSide?: (path: string) => void;
   onNewEntry?: (parentPath: string, kind: "file" | "directory") => void;
@@ -202,6 +205,7 @@ function sortTriggerStyle({
 }: PressableStateCallbackType & { hovered?: boolean }) {
   return [styles.sortTrigger, (Boolean(hovered) || pressed) && styles.sortTriggerHovered];
 }
+
 
 function listRowKeyExtractor(row: ExplorerListRow) {
   if (row.type === "entry") {
@@ -306,6 +310,8 @@ function TreeRowItem({
   onRevealEntry,
   revealTargetName,
   onDownloadEntry,
+  onUploadFiles,
+  onUploadFolder,
   onAddToChat,
   onOpenFileToSide,
   onNewEntry,
@@ -374,6 +380,12 @@ function TreeRowItem({
   const handleDownload = useCallback(() => {
     onDownloadEntry(entry);
   }, [onDownloadEntry, entry]);
+  const handleUploadFiles = useCallback(() => {
+    onUploadFiles?.(entry.path);
+  }, [entry.path, onUploadFiles]);
+  const handleUploadFolder = useCallback(() => {
+    onUploadFolder?.(entry.path);
+  }, [entry.path, onUploadFolder]);
 
   const handleAddToChat = useCallback(() => {
     onAddToChat?.(entry.path);
@@ -457,6 +469,8 @@ function TreeRowItem({
         onReveal={onRevealEntry ? handleReveal : undefined}
         revealTargetName={revealTargetName}
         onDownload={handleDownload}
+        onUploadFiles={directoryAction(isDirectory, handleUploadFiles)}
+        onUploadFolder={directoryAction(isDirectory, handleUploadFolder)}
         onAddToChat={onAddToChat ? handleAddToChat : undefined}
         onOpenToSide={!isDirectory && onOpenFileToSide ? handleOpenToSide : undefined}
         onRevealInFiles={onRevealInFiles ? handleRevealInFiles : undefined}
@@ -991,6 +1005,26 @@ export function FileExplorerPane({
     refreshDirectories: refreshAfterUpload,
     revealUploaded,
   });
+  const handlePickUpload = useCallback(
+    (targetDirectory: string, mode: "files" | "folder") => {
+      if (!workspaceStateKey) return;
+      void pickUploadEntries(mode)
+        .then((entries) => {
+          if (entries) startUpload(targetDirectory, Promise.resolve(entries));
+          return undefined;
+        })
+        .catch(() => toast.error(t("workspace.fileExplorer.upload.readFailed")));
+    },
+    [startUpload, t, toast, workspaceStateKey],
+  );
+  const handleUploadFiles = useCallback(
+    (directory: string) => handlePickUpload(directory, "files"),
+    [handlePickUpload],
+  );
+  const handleUploadFolder = useCallback(
+    (directory: string) => handlePickUpload(directory, "folder"),
+    [handlePickUpload],
+  );
   const expandDirectoryForDrop = useCallback(
     (path: string) => {
       if (!workspaceStateKey) {
@@ -1071,6 +1105,8 @@ export function FileExplorerPane({
       onRevealEntry: fileActions.revealTargetName ? handleRevealEntry : undefined,
       revealTargetName: fileActions.revealTargetName ?? undefined,
       onDownloadEntry: handleDownloadEntry,
+      onUploadFiles: handleUploadFiles,
+      onUploadFolder: isWeb ? handleUploadFolder : undefined,
       onAddToChat,
       onOpenFileToSide,
       onNewEntry: fsEntryOpsEnabled ? handleNewEntry : undefined,
@@ -1086,6 +1122,8 @@ export function FileExplorerPane({
       handleDownloadEntry,
       handleDuplicateEntry,
       handleEntryPress,
+      handleUploadFiles,
+      handleUploadFolder,
       handleNewEntry,
       handleOpenDirectoryInEditor,
       handleRenameEntry,
@@ -1244,6 +1282,8 @@ export function FileExplorerPane({
         showBackFromError={showBackFromError}
         listRows={listRows}
         onNewEntryAtRoot={fsEntryOpsEnabled ? handleNewEntry : undefined}
+        onUploadFilesAtRoot={handleUploadFiles}
+        onUploadFolderAtRoot={isWeb ? handleUploadFolder : undefined}
         currentSortLabel={currentSortLabel}
         isRefreshFetching={isRefreshFetching}
         treeListRef={treeListRef}
@@ -1328,6 +1368,8 @@ interface FileExplorerPaneContentProps {
   showBackFromError: boolean;
   listRows: ExplorerListRow[];
   onNewEntryAtRoot?: (parentPath: string, kind: "file" | "directory") => void;
+  onUploadFilesAtRoot?: (directory: string) => void;
+  onUploadFolderAtRoot?: (directory: string) => void;
   currentSortLabel: string;
   isRefreshFetching: boolean;
   treeListRef: RefObject<FlatList<ExplorerListRow> | null>;
@@ -1359,6 +1401,8 @@ function FileExplorerPaneContent(props: FileExplorerPaneContentProps) {
     showBackFromError,
     listRows,
     onNewEntryAtRoot,
+    onUploadFilesAtRoot,
+    onUploadFolderAtRoot,
     currentSortLabel,
     isRefreshFetching,
     treeListRef,
@@ -1383,6 +1427,12 @@ function FileExplorerPaneContent(props: FileExplorerPaneContentProps) {
   const handleNewFolderAtRoot = useCallback(() => {
     onNewEntryAtRoot?.(".", "directory");
   }, [onNewEntryAtRoot]);
+  const handleUploadFilesAtRoot = useCallback(() => {
+    onUploadFilesAtRoot?.(".");
+  }, [onUploadFilesAtRoot]);
+  const handleUploadFolderAtRoot = useCallback(() => {
+    onUploadFolderAtRoot?.(".");
+  }, [onUploadFolderAtRoot]);
 
   const hiddenFilesToggleAccessibilityLabel = showHiddenFiles
     ? t("workspace.fileExplorer.actions.hideHiddenFiles")
@@ -1530,7 +1580,7 @@ function FileExplorerPaneContent(props: FileExplorerPaneContentProps) {
       ) : (
         <ContextMenu>
           <RootCreationContextTarget
-            enabled={Boolean(onNewEntryAtRoot)}
+            enabled={[onNewEntryAtRoot, onUploadFilesAtRoot, onUploadFolderAtRoot].some(Boolean)}
             isDropTarget={isRootDropTarget}
           >
             {listRows.length === 0 ? (
@@ -1559,11 +1609,13 @@ function FileExplorerPaneContent(props: FileExplorerPaneContentProps) {
             )}
             {listRows.length > 0 ? scrollbar.overlay : null}
           </RootCreationContextTarget>
-          {onNewEntryAtRoot ? (
+          {[onNewEntryAtRoot, onUploadFilesAtRoot, onUploadFolderAtRoot].some(Boolean) ? (
             <FileActionsContextMenuContent
               fileKind="directory"
-              onNewFile={handleNewFileAtRoot}
-              onNewFolder={handleNewFolderAtRoot}
+              onNewFile={onNewEntryAtRoot ? handleNewFileAtRoot : undefined}
+              onNewFolder={onNewEntryAtRoot ? handleNewFolderAtRoot : undefined}
+              onUploadFiles={onUploadFilesAtRoot ? handleUploadFilesAtRoot : undefined}
+              onUploadFolder={onUploadFolderAtRoot ? handleUploadFolderAtRoot : undefined}
               testIDPrefix="files-empty-area"
             />
           ) : null}
